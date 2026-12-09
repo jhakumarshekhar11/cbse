@@ -1,0 +1,245 @@
+{
+  "subjects": [
+    {
+      "id": "c10-english",
+      "name": "English Language & Literature",
+      "class": "10",
+      "accent": "#03b5a9",
+      "code": "184",
+      "altCode": "ENG"
+    },
+    {
+      "id": "c10-maths-std",
+      "name": "Mathematics (Standard)",
+      "class": "10",
+      "accent": "#a28067",
+      "code": "041",
+      "altCode": "MAT"
+    },
+    {
+      "id": "c10-maths-basic",
+      "name": "Mathematics (Basic)",
+      "class": "10",
+      "accent": "#d97706",
+      "code": "241",
+      "altCode": "MATB"
+    },
+    {
+      "id": "c10-science",
+      "name": "Science",
+      "class": "10",
+      "accent": "#0077b6",
+      "code": "086",
+      "altCode": "SCI"
+    },
+    {
+      "id": "c10-sst",
+      "name": "Social Science",
+      "class": "10",
+      "accent": "#cd5c5c",
+      "code": "087",
+      "altCode": "SST"
+    },
+    {
+      "id": "c10-hindi-a",
+      "name": "Hindi Course A",
+      "class": "10",
+      "accent": "#f59e0b",
+      "code": "002",
+      "altCode": "HINA"
+    },
+    {
+      "id": "c10-hindi-b",
+      "name": "Hindi Course B",
+      "class": "10",
+      "accent": "#ea580c",
+      "code": "085",
+      "altCode": "HINB"
+    },
+    {
+      "id": "c10-sanskrit",
+      "name": "Sanskrit",
+      "class": "10",
+      "accent": "#8b5cf6",
+      "code": "122",
+      "altCode": "SAN"
+    },
+    {
+      "id": "c10-it",
+      "name": "Information Technology",
+      "class": "10",
+      "accent": "#007bff",
+      "code": "402",
+      "altCode": "IT"
+    },
+    {
+      "id": "c10-ai",
+      "name": "Artificial Intelligence",
+      "class": "10",
+      "accent": "#009999",
+      "code": "417",
+      "altCode": "AI"
+    },
+    {
+      "id": "c10-computer",
+      "name": "Computer Applications",
+      "class": "10",
+      "accent": "#38bdf8",
+      "code": "165",
+      "altCode": "CA"
+    },
+    {
+      "id": "c10-french",
+      "name": "French",
+      "class": "10",
+      "accent": "#ec4899",
+      "code": "018",
+      "altCode": "FRE"
+    },
+    {
+      "id": "c12-english",
+      "name": "English Core",
+      "class": "12",
+      "accent": "#03b5a9",
+      "code": "301",
+      "altCode": "ENG"
+    },
+    {
+      "id": "c12-physics",
+      "name": "Physics",
+      "class": "12",
+      "accent": "#0077b6",
+      "code": "042",
+      "altCode": "PHY"
+    },
+    {
+      "id": "c12-chemistry",
+      "name": "Chemistry",
+      "class": "12",
+      "accent": "#bf00ff",
+      "code": "043",
+      "altCode": "CHE"
+    },
+    {
+      "id": "c12-biology",
+      "name": "Biology",
+      "class": "12",
+      "accent": "#0e8f33",
+      "code": "044",
+      "altCode": "BIO"
+    },
+    {
+      "id": "c12-maths",
+      "name": "Mathematics",
+      "class": "12",
+      "accent": "#a28067",
+      "code": "041",
+      "altCode": "MAT"
+    },
+    {
+      "id": "c12-applied-maths",
+      "name": "Applied Mathematics",
+      "class": "12",
+      "accent": "#d97706",
+      "code": "241",
+      "altCode": "AMAT"
+    },
+    {
+      "id": "c12-cs",
+      "name": "Computer Science",
+      "class": "12",
+      "accent": "#007bff",
+      "code": "083",
+      "altCode": "CS"
+    },
+    {
+      "id": "c12-ip",
+      "name": "Informatics Practices",
+      "class": "12",
+      "accent": "#38bdf8",
+      "code": "065",
+      "altCode": "IP"
+    },
+    {
+      "id": "c12-accounts",
+      "name": "Accountancy",
+      "class": "12",
+      "accent": "#009999",
+      "code": "055",
+      "altCode": "ACC"
+    },
+    {
+      "id": "c12-bst",
+      "name": "Business Studies",
+      "class": "12",
+      "accent": "#553b39",
+      "code": "054",
+      "altCode": "BST"
+    },
+    {
+      "id": "c12-economics",
+      "name": "Economics",
+      "class": "12",
+      "accent": "#b7410e",
+      "code": "030",
+      "altCode": "ECO"
+    },
+    {
+      "id": "c12-history",
+      "name": "History",
+      "class": "12",
+      "accent": "#cd5c5c",
+      "code": "027",
+      "altCode": "HIS"
+    },
+    {
+      "id": "c12-geography",
+      "name": "Geography",
+      "class": "12",
+      "accent": "#2e8b57",
+      "code": "029",
+      "altCode": "GEO"
+    },
+    {
+      "id": "c12-polsci",
+      "name": "Political Science",
+      "class": "12",
+      "accent": "#8b5cf6",
+      "code": "028",
+      "altCode": "POL"
+    },
+    {
+      "id": "c12-psychology",
+      "name": "Psychology",
+      "class": "12",
+      "accent": "#ec4899",
+      "code": "037",
+      "altCode": "PSY"
+    },
+    {
+      "id": "c12-pe",
+      "name": "Physical Education",
+      "class": "12",
+      "accent": "#eac58a",
+      "code": "048",
+      "altCode": "PE"
+    },
+    {
+      "id": "c12-hindi",
+      "name": "Hindi Core",
+      "class": "12",
+      "accent": "#f59e0b",
+      "code": "302",
+      "altCode": "HIN"
+    }
+  ],
+  "types": [
+    "Previous Year Papers",
+    "Sample Papers",
+    "Question Banks",
+    "Notes",
+    "Marking Schemes",
+    "Solutions"
+  ],
+  "resources": []
+}

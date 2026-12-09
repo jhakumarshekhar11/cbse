@@ -1,0 +1,6 @@
+User-agent: *
+Disallow: /admin
+Disallow: /auth/
+Allow: /
+
+Sitemap: https://cbse.shekharjha.tech/sitemap.xml

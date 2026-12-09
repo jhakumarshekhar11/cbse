@@ -1,0 +1,153 @@
+{
+  "siteKeywords": [
+    "CBSE Class 10 previous year papers",
+    "CBSE Class 12 previous year papers",
+    "CBSE Class 10 sample papers",
+    "CBSE Class 12 sample papers",
+    "CBSE 2027 board exam papers",
+    "CBSE marking scheme PDF"
+  ],
+  "typeAliases": {
+    "Previous Year Papers": [
+      "PYQ",
+      "PYQs",
+      "previous year question papers",
+      "board question papers",
+      "past papers"
+    ],
+    "Sample Papers": [
+      "SQP",
+      "CBSE sample papers",
+      "mock papers",
+      "practice papers",
+      "model papers"
+    ],
+    "Question Banks": [
+      "chapterwise question bank",
+      "important questions",
+      "competency questions",
+      "QB"
+    ],
+    "Notes": [
+      "revision notes",
+      "chapter notes",
+      "study notes",
+      "NCERT notes"
+    ],
+    "Marking Schemes": [
+      "MS",
+      "official marking scheme",
+      "answer key"
+    ],
+    "Solutions": [
+      "solved papers",
+      "NCERT solutions",
+      "answer key"
+    ]
+  },
+  "subjectAliases": {
+    "c10-english": [
+      "English",
+      "English 184"
+    ],
+    "c10-maths-std": [
+      "Maths",
+      "Math",
+      "Maths Standard",
+      "Mathematics"
+    ],
+    "c10-maths-basic": [
+      "Maths Basic",
+      "Basic Maths"
+    ],
+    "c10-science": [
+      "Sci",
+      "Science 086"
+    ],
+    "c10-sst": [
+      "SST",
+      "Social Studies",
+      "Social Science 087"
+    ],
+    "c10-hindi-a": [
+      "Hindi A",
+      "Hindi"
+    ],
+    "c10-hindi-b": [
+      "Hindi B"
+    ],
+    "c10-it": [
+      "IT",
+      "IT 402"
+    ],
+    "c10-ai": [
+      "AI",
+      "AI 417"
+    ],
+    "c10-computer": [
+      "Computer",
+      "CA 165"
+    ],
+    "c12-english": [
+      "English",
+      "English Core 301"
+    ],
+    "c12-physics": [
+      "Phy",
+      "Physics 042"
+    ],
+    "c12-chemistry": [
+      "Chem",
+      "Chemistry 043"
+    ],
+    "c12-biology": [
+      "Bio",
+      "Biology 044"
+    ],
+    "c12-maths": [
+      "Maths",
+      "Math",
+      "Mathematics 041"
+    ],
+    "c12-applied-maths": [
+      "Applied Maths",
+      "Applied Math 241"
+    ],
+    "c12-cs": [
+      "CS",
+      "Computer Science 083",
+      "Python"
+    ],
+    "c12-ip": [
+      "IP",
+      "Informatics Practices 065"
+    ],
+    "c12-accounts": [
+      "Accounts",
+      "Accountancy 055"
+    ],
+    "c12-bst": [
+      "BST",
+      "Business Studies 054"
+    ],
+    "c12-economics": [
+      "Eco",
+      "Economics 030"
+    ],
+    "c12-polsci": [
+      "Pol Sci",
+      "Political Science 028"
+    ],
+    "c12-pe": [
+      "PE",
+      "PED",
+      "Physical Education 048"
+    ],
+    "c12-hindi": [
+      "Hindi",
+      "Hindi Core 302"
+    ]
+  },
+  "subjectKeywords": {},
+  "resourceKeywords": {}
+}
