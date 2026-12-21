@@ -21,9 +21,9 @@
 
   /* ---------- storage ---------- */
   const K = {
-    saved: 'icse:saved', hist: 'icse:exam:history', prog: 'icse:progress', page: 'icse:page:',
+    saved: 'icse:saved', hist: 'icse:exam:history', prog: 'icse:progress', page: 'icse:page:', duels: 'icse:duels:mine',
     theme: 'icse:theme', sort: 'icse:sort', view: 'icse:view', beep: 'icse:exam:beep', cls: 'cbse:class',
-    hint: 'icse:acct', uid: 'icse:acct:uid', queue: 'icse:acct:queue'
+    life: 'icse:lb:life', nick: 'icse:nick', hint: 'icse:acct', uid: 'icse:acct:uid', queue: 'icse:acct:queue'
   };
   const LS = {
     get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
@@ -38,7 +38,7 @@
   const canon = (v) => JSON.stringify(v, (k, x) => (isObj(x) ? Object.keys(x).sort().reduce((o, key) => { o[key] = x[key]; return o; }, {}) : x));
   const eq = (a, b) => canon(a) === canon(b);
   const emit = (name, detail) => root.dispatchEvent(new CustomEvent(name, { detail }));
-  const DOMAINS = ['saved', 'history', 'progress', 'prefs'];
+  const DOMAINS = ['saved', 'history', 'progress', 'prefs', 'duels'];
   // Firestore rejects field names that start and end with "__" (the admin preview uses "__preview__"), and empty ones
   const okKey = (k) => typeof k === 'string' && k.length > 0 && k.length < 200 && !/^__.*__$/.test(k) && k.indexOf('/') < 0;
 
@@ -66,8 +66,16 @@
     const vw = jget(K.view, null); if (vw === 'grid' || vw === 'list') prefs.view = vw;
     const b = LS.get(K.beep); if (b === '0' || b === '1') prefs.beep = b === '1';
     const c = LS.get(K.cls); if (c === '10' || c === '12') prefs.cls = c;
-    return { saved, history, progress, prefs };
+    const lf = jget(K.life, null); if (isObj(lf)) prefs.life = lf;
+    const nk = LS.get(K.nick); if (typeof nk === 'string' && /^[A-Za-z0-9_-]{3,20}$/.test(nk)) prefs.nick = nk;
+    const duels = {};
+    (jget(K.duels, []) || []).forEach((d) => { if (d && okKey(d.code) && d.rid) duels[d.code] = d; });
+    return { saved, history, progress, prefs, duels };
   }
+
+  // Lifetime totals for the all-time board: the capped history/duel lists can't hold them, so they are kept
+  // (and synced with the account) as one object; whichever copy has counted more wins as a whole.
+  const lifeRank = (l) => (isObj(l) ? (l.ex | 0) + (l.dw | 0) + (l.pl | 0) : -1);
 
   function writeLocal(target, cur) {
     const App = root.App, Exam = root.Exam;
@@ -91,8 +99,15 @@
     if (tp.theme && tp.theme !== cp.theme && root.IcseTheme) root.IcseTheme.set(tp.theme);
     if (tp.sort && tp.sort !== cp.sort) { jset(K.sort, tp.sort); if (App && App.applyPrefs) App.applyPrefs({ sort: tp.sort }); }
     if ((tp.view === 'grid' || tp.view === 'list') && tp.view !== cp.view) { jset(K.view, tp.view); if (App && App.applyPrefs) App.applyPrefs({ view: tp.view }); }
+    if (isObj(tp.life) && lifeRank(tp.life) > lifeRank(cp.life)) jset(K.life, tp.life);
     if (typeof tp.beep === 'boolean' && tp.beep !== cp.beep) LS.set(K.beep, tp.beep ? '1' : '0');
     if ((tp.cls === '10' || tp.cls === '12') && tp.cls !== cp.cls) { LS.set(K.cls, tp.cls); if (App && App.applyPrefs) App.applyPrefs({ cls: tp.cls }); }
+    if (typeof tp.nick === 'string' && /^[A-Za-z0-9_-]{3,20}$/.test(tp.nick) && tp.nick !== cp.nick) { LS.set(K.nick, tp.nick); emit('account:data', { nick: tp.nick }); }
+    if (!eq(cur.duels || {}, target.duels || {})) {
+      const list = Object.values(target.duels || {}).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 50);
+      jset(K.duels, list);
+      emit('account:data', { duels: true });
+    }
   }
 
   /* ---------- merge, diff, queue ---------- */
@@ -103,7 +118,12 @@
       saved: Object.assign({}, loc.saved, rem.saved),
       history: Object.assign({}, loc.history, rem.history),
       progress,
-      prefs: Object.assign({}, loc.prefs, rem.prefs)
+      prefs: Object.assign({}, loc.prefs, rem.prefs, (loc.prefs.life || rem.prefs.life) ? { life: lifeRank(rem.prefs.life) > lifeRank(loc.prefs.life) ? rem.prefs.life : loc.prefs.life } : {}),
+      // a finished duel is never replaced by an older unfinished copy
+      duels: Object.entries(rem.duels || {}).reduce((all, [k, v]) => {
+        if (!(all[k] && all[k].status === 'done' && v.status !== 'done')) all[k] = v;
+        return all;
+      }, Object.assign({}, loc.duels || {}))
     };
   }
   function trim(state) {
@@ -111,6 +131,8 @@
     state.progress = {}; prog.slice(0, OPT.maxProgress).forEach(([rid, v]) => { state.progress[rid] = v; });
     const hist = Object.values(state.history).sort((a, b) => (b.at || 0) - (a.at || 0));
     state.history = {}; hist.slice(0, OPT.maxHistory).forEach((a) => { state.history[a.id] = a; });
+    const dl = Object.values(state.duels || {}).sort((a, b) => (b.at || 0) - (a.at || 0));
+    state.duels = {}; dl.slice(0, 50).forEach((d) => { state.duels[d.code] = d; });
     return state;
   }
   function diff(from, to) {
@@ -147,7 +169,7 @@
 
   function remoteOf(snap) {
     const d = snap.exists() ? snap.data() : {};
-    return { saved: objOf(d.saved), history: objOf(d.history), progress: objOf(d.progress), prefs: objOf(d.prefs) };
+    return { saved: objOf(d.saved), history: objOf(d.history), progress: objOf(d.progress), prefs: objOf(d.prefs), duels: objOf(d.duels) };
   }
 
   // Bring this browser to the account's state (plus anything still waiting in the queue), and queue
@@ -178,6 +200,7 @@
       }
       emit('account:data', { progress: true });
       scheduleFlush(300);
+      scheduleLbAutoSync(2000);
       return;
     }
     if (snap.metadata.hasPendingWrites) return;
@@ -207,7 +230,8 @@
   const later = () => setTimeout(scan, 0);
   root.addEventListener('icse:saved', later);
   root.addEventListener('icse:pref', later);
-  root.addEventListener('exam:history', later);
+  root.addEventListener('exam:history', () => { later(); scheduleLbAutoSync(1500); });
+  root.addEventListener('icse:duels', () => { later(); scheduleLbAutoSync(1500); });
 
   function scheduleFlush(ms) {
     if (flushTimer || !user || !initialDone) return;
@@ -298,7 +322,8 @@
     later();
     // Just reached the last page for the first time (not a 1-page file, and signed in, since that's
     // the only state where "Continue where you left off" shows this paper at all): line up the question.
-    if (signedIn() && n > 1 && d.p >= n && prevP < n && res && !askedFinished.has(d.rid)) {
+    const examOn = root.Exam && root.Exam.active && root.Exam.active();   // never interrupt a running exam
+    if (signedIn() && !examOn && n > 1 && d.p >= n && prevP < n && res && !askedFinished.has(d.rid)) {
       askedFinished.add(d.rid);
       pendingAsk = { rid: d.rid, title: res.title, timer: setTimeout(() => { pendingAsk = null; offerDrop(d.rid, res.title); }, 600) };
     }
@@ -323,7 +348,7 @@
   }
 
   function wipeLocal() {
-    [K.saved, K.hist, K.prog, K.hint, K.uid, K.queue].forEach(LS.del);
+    [K.saved, K.hist, K.prog, K.duels, K.life, K.nick, K.hint, K.uid, K.queue].forEach(LS.del);
     try {
       const gone = [];
       for (let i = 0; i < localStorage.length; i++) { const key = localStorage.key(i); if (key && key.indexOf(K.page) === 0) gone.push(key); }
@@ -662,7 +687,7 @@
     const close = h('button', { class: 'ib dlg-x', type: 'button', 'aria-label': 'Close', html: ICON.close, onclick: closeDialog });
     dlg = h('div', { class: 'dlg ac-dlg', id: 'authDlg', hidden: true, role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'acTitle' },
       h('div', { class: 'dlg-card glass' }, close, D.title, D.sub, D.google, D.or, D.form,
-        h('p', { class: 'ac-foot' }, 'An account is optional. The whole library works without one.')));
+        h('p', { class: 'ac-foot' }, 'Reading is free without an account. An account is needed to download.')));
     wireDialog(dlg, closeDialog);
     document.body.appendChild(dlg);
   }
@@ -901,6 +926,80 @@
     openDialog('signup', saved ? 'Create a free account to save papers and see them on every device.' : 'Create a free account to keep your timed-exam scores and see them on every device.');
   }, true);
 
+  /* ---------- sign-in gate for guests (used by Download) ---------- */
+  // A small "create a free account" card that explains what an account gives. Download shows it to guests.
+  // `proceed` (optional) runs by itself if the visitor signs in or signs up within 10 minutes.
+  let gateEl = null, gateCard = null, gateReturn = null, pendingGo = null, pendingAt = 0;
+  function closeGate() {
+    if (!gateEl || gateEl.hidden) return;
+    gateEl.hidden = true; gateCard.textContent = '';
+    if (gateReturn && gateReturn.focus && document.contains(gateReturn)) gateReturn.focus({ preventScroll: true });
+    gateReturn = null;
+  }
+  function openGate(o) {
+    if (!gateEl) {
+      gateCard = h('div', { class: 'dlg-card glass' });
+      gateEl = h('div', { class: 'dlg x-dlg', id: 'gateDlg', hidden: true, role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'gateTitle' }, gateCard);
+      gateEl.addEventListener('mousedown', (e) => { if (e.target === gateEl) closeGate(); });
+      document.addEventListener('keydown', (e) => {
+        if (gateEl.hidden) return;
+        if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeGate(); return; }
+        if (e.key !== 'Tab') return;
+        const f = [...gateCard.querySelectorAll('button:not([disabled])')];
+        if (!f.length) return;
+        const a = f[0], z = f[f.length - 1];
+        if (e.shiftKey && document.activeElement === a) { e.preventDefault(); z.focus(); }
+        else if (!e.shiftKey && document.activeElement === z) { e.preventDefault(); a.focus(); }
+        else if (!gateCard.contains(document.activeElement)) { e.preventDefault(); a.focus(); }
+      }, true);
+    }
+    const host = root.Viewer && root.Viewer.fullscreenHost ? root.Viewer.fullscreenHost() : document.body;   // stay visible over a fullscreen reader
+    if (gateEl.parentNode !== host) host.appendChild(gateEl);
+    const toAccount = (mode) => { closeGate(); openDialog(mode, o.reason); };
+    gateCard.textContent = '';
+    const wrap = h('div', { class: 'x-gate' },
+      h('div', { class: 'xg-badge', 'aria-hidden': 'true' }, o.icon || '🔒'),
+      h('h3', { id: 'gateTitle' }, o.title),
+      h('p', { class: 'xg-sub' }, o.sub),
+      h('ul', { class: 'xg-perks' }, (o.perks || []).map((t) => h('li', {}, t))),
+      h('div', { class: 'dlg-acts' },
+        h('button', { type: 'button', class: 'btn btn-primary', 'data-first': true, onclick: () => toAccount('signup') }, 'Create free account'),
+        h('button', { type: 'button', class: 'btn', onclick: () => toAccount('login') }, 'I already have an account')),
+      h('button', { type: 'button', class: 'xg-later', onclick: closeGate }, 'Maybe later'));
+    gateCard.append(wrap);
+    gateReturn = document.activeElement;
+    gateEl.hidden = false;
+    const f = gateCard.querySelector('[data-first]');
+    if (f) f.focus({ preventScroll: true });
+  }
+  // Returns true when the visitor is a guest (the card is shown and the caller must stop), false when signed in.
+  function gateDownload(res, proceed) {
+    if (signedIn()) return false;
+    pendingGo = typeof proceed === 'function' ? proceed : null; pendingAt = Date.now();
+    const name = res && res.title ? '"' + res.title + '"' : 'this paper';
+    openGate({
+      icon: '⬇️',
+      title: 'Sign in to download',
+      sub: 'Reading is free for everyone. Create a free account to download ' + name + ' and unlock the rest.',
+      perks: [
+        'Download any paper, specimen paper, note or solution as a PDF',
+        'Timed exams with reading time and a hidden marking scheme',
+        'Exam history and scores, saved and synced',
+        'Bookmarks and your place in every paper, on all your devices',
+        'Your theme and settings follow you everywhere'
+      ],
+      reason: 'Create a free account to download papers and keep your progress on every device.'
+    });
+    return true;
+  }
+  // Once the visitor signs in, finish the download they asked for
+  root.addEventListener('account:state', (e) => {
+    if (!(e.detail && e.detail.user) || !pendingGo) return;
+    const go = pendingGo, fresh = Date.now() - pendingAt < 10 * 60 * 1000;
+    pendingGo = null; closeGate();
+    if (fresh) setTimeout(go, 400);
+  });
+
   /* ---------- Google One Tap ---------- */
   // Shows Google's "Continue as <name>" prompt to guests on the home page. Only Google's small script is loaded
   // up front; the Firebase bundle is loaded when the student actually taps their account.
@@ -945,17 +1044,202 @@
     try { if (oneTapShown && root.google && root.google.accounts) root.google.accounts.id.cancel(); } catch (e) { /* ignore */ }
   }
 
+
+  /* ---------- UID-bound automatic Leaderboard sync ---------- */
+  // Auto-syncs Daily, Weekly, Monthly, and All-Time boards for the signed-in uid whenever
+  // timed exam history, completed duels, or nickname changes. Skips unchanged/zero boards (0 writes).
+  function lbUpdateLife(hist, duels, uid) {
+    const l = objOf(jget(K.life, null));
+    const life = { ex: l.ex | 0, dw: l.dw | 0, pl: l.pl | 0, xt: Number(l.xt) || 0, dc: Array.isArray(l.dc) ? l.dc.filter((c) => typeof c === 'string').slice(-300) : [] };
+    let changed = false;
+    const fresh = hist.map((a) => lbToMs(a.at)).filter((t) => t > life.xt);
+    if (fresh.length) { life.ex += fresh.length; life.xt = Math.max(...fresh); changed = true; }
+    const seen = new Set(life.dc);
+    duels.filter((d) => d.status === 'done' && !seen.has(d.code)).forEach((d) => {
+      if (d.winnerUid === uid) life.dw++;
+      if (d.cUid === uid || d.oUid === uid || d.winnerUid === uid) life.pl++;
+      life.dc.push(d.code); changed = true;
+    });
+    life.dc = life.dc.slice(-300);
+    if (changed) { jset(K.life, life); emit('icse:pref'); }
+    return life;
+  }
+
+  let lbSyncTimer = 0, lbSyncing = null;
+  const LB_NICK_RE = /^[A-Za-z0-9_-]{3,20}$/;
+  const lbPad2 = (n) => String(n).padStart(2, '0');
+  const lbToMs = (ts) => { const n = Number(ts) || 0; return n > 0 && n < 1e12 ? n * 1000 : n; };
+  function lbBoardId(period) {
+    const d = new Date();
+    if (period === 'daily') return `d-${d.getFullYear()}-${lbPad2(d.getMonth() + 1)}-${lbPad2(d.getDate())}`;
+    if (period === 'weekly') {
+      const utc = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+      const day = utc.getUTCDay() || 7;
+      utc.setUTCDate(utc.getUTCDate() + 4 - day);
+      const ys = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+      const wk = Math.ceil((((utc - ys) / 86400000) + 1) / 7);
+      return `w-${utc.getUTCFullYear()}-W${lbPad2(wk)}`;
+    }
+    if (period === 'monthly') return `m-${d.getFullYear()}-${lbPad2(d.getMonth() + 1)}`;
+    return 'global';
+  }
+  function lbStartMs(period) {
+    const now = new Date();
+    if (period === 'daily') return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    if (period === 'weekly') {
+      const day = now.getDay() || 7;
+      return new Date(now.getFullYear(), now.getMonth(), now.getDate() - (day - 1)).getTime();
+    }
+    if (period === 'monthly') return new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+    return 0;
+  }
+  function lbStreak(history) {
+    // whole calendar days, so sorting is numeric; a streak ends unless it reaches today or yesterday
+    const dayNo = (ms) => { const d = new Date(ms); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000; };
+    const days = [...new Set(history.map((a) => dayNo(lbToMs(a.at))))].sort((a, b) => b - a);
+    if (!days.length || dayNo(Date.now()) - days[0] > 1) return 0;
+    let n = 1;
+    while (n < days.length && days[n - 1] - days[n] === 1) n++;
+    return n;
+  }
+  function lbToFs(v) {
+    if (typeof v === 'number') return { integerValue: String(Math.round(v)) };
+    if (typeof v === 'string') return { stringValue: v };
+    const fields = {};
+    Object.entries(v).forEach(([k, val]) => { fields[k] = lbToFs(val); });
+    return { mapValue: { fields } };
+  }
+  function scheduleLbAutoSync(ms) {
+    clearTimeout(lbSyncTimer);
+    lbSyncTimer = setTimeout(() => { lbSyncTimer = 0; syncLeaderboards({ auto: true }); }, ms == null ? 1500 : ms);
+  }
+  async function syncLeaderboards(opts) {
+    if (lbSyncing) return lbSyncing;
+    if (!user || needsVerify(user) || !FBCFG.projectId) return { synced: 0, skipped: 4 };
+    const nick = LS.get(K.nick) || '';
+    if (!LB_NICK_RE.test(nick)) return { synced: 0, skipped: 4, reason: 'no-nick' };
+
+    lbSyncing = (async () => {
+      const uid = user.uid;
+      const allHist = (jget(K.hist, []) || []).filter((a) => a && a.rid);
+      const allDuels = (jget(K.duels, []) || []).filter((d) => d && d.code);
+      const st = Math.max(0, Math.min(lbStreak(allHist), 3650));
+      const ledgerKey = 'icse:lb:synced:' + uid;
+      const ledger = objOf(jget(ledgerKey, {}));
+      const now = Math.floor(Date.now() / 1000);
+      const periods = (opts && opts.periods) || ['daily', 'weekly', 'monthly', 'global'];
+      const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FBCFG.projectId)}/databases/(default)/documents`;
+      let token = null;
+      let synced = 0, skipped = 0, failed = 0, again = false;
+      const life = lbUpdateLife(allHist, allDuels, uid);
+
+      for (const period of periods) {
+        const boardId = lbBoardId(period);
+        const since = lbStartMs(period);
+        const hist = since ? allHist.filter((a) => lbToMs(a.at) >= since) : allHist;
+        const duels = since ? allDuels.filter((d) => lbToMs(d.at) >= since) : allDuels;
+        const allTime = period === 'global';
+        const ex = allTime ? life.ex : hist.length;
+        const dw = allTime ? life.dw : duels.filter((d) => d.status === 'done' && d.winnerUid === uid).length;
+        const played = allTime ? life.pl : duels.filter((d) => d.status === 'done' && (d.cUid === uid || d.oUid === uid || d.winnerUid === uid)).length;
+        const xp = ex * 50 + dw * 30 + played * 15 + (period === 'global' ? st * 10 : 0);
+
+        if (xp <= 0 && ex <= 0 && dw <= 0) { skipped++; continue; }
+
+        const mine = ledger[boardId];
+        if (mine && mine.n === nick && mine.xp >= xp && mine.ex >= ex && mine.dw >= dw && mine.st === st) { skipped++; continue; }
+
+        try {
+          if (!token) token = await user.getIdToken();
+          // the board, not this device, holds the current entry: another device may be ahead
+          let bid = boardId, docJson = null;
+          if (allTime) {
+            // all-time board: your entry's document, or the first one that still has room
+            for (let i = 1; i <= 4; i++) {
+              bid = i === 1 ? 'global' : `global-${i}`;
+              const r = await fetch(`${base}/leaderboards/${bid}`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+              if (r.status === 404) { docJson = null; break; }
+              if (!r.ok) throw new Error('read failed');
+              docJson = await r.json();
+              if ((docJson.fields || {})[uid] || Object.keys(docJson.fields || {}).length < 950) break;
+              if (i === 4) throw new Error('all-time board full');
+            }
+          } else {
+            const r = await fetch(`${base}/leaderboards/${encodeURIComponent(bid)}`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+            if (!r.ok && r.status !== 404) { failed++; continue; }
+            docJson = r.ok ? await r.json() : null;
+          }
+          const url = `${base}/leaderboards/${encodeURIComponent(bid)}`;
+          const f = docJson ? ((((docJson.fields || {})[uid] || {}).mapValue || {}).fields || null) : null;
+          const prev = f && { n: f.n.stringValue, xp: Number(f.xp.integerValue), ex: Number(f.ex.integerValue), dw: Number(f.dw.integerValue), st: Number(f.st.integerValue), at: Number(f.at.integerValue) };
+
+          const want = prev ? { xp: Math.max(prev.xp, xp), ex: Math.max(prev.ex, ex), dw: Math.max(prev.dw, dw) } : { xp, ex, dw };
+          const entry = {
+            n: nick,
+            xp: Math.min(want.xp, prev ? prev.xp + 150 : 2000),
+            ex: Math.min(want.ex, prev ? prev.ex + 3 : 40),
+            dw: Math.min(want.dw, prev ? prev.dw + 2 : 20),
+            st,
+            at: now
+          };
+          const behind = entry.xp < want.xp || entry.ex < want.ex || entry.dw < want.dw;
+          if (prev && prev.n === nick && prev.xp === entry.xp && prev.ex === entry.ex && prev.dw === entry.dw && prev.st === st) {
+            ledger[boardId] = prev; jset(ledgerKey, ledger); skipped++; continue;
+          }
+          if (prev && now < prev.at + 60) { skipped++; again = true; continue; }
+
+          const res = await fetch(`${url}?updateMask.fieldPaths=${encodeURIComponent(uid)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ fields: { [uid]: lbToFs(entry) } })
+          });
+          if (res.ok) {
+            ledger[boardId] = entry;
+            synced++;
+            again = again || behind;
+            try { localStorage.removeItem('icse:lb:cache:' + boardId); } catch { /* ignore */ }
+          } else failed++;
+        } catch { failed++; /* offline: will retry on next exam/visit */ }
+      }
+
+      if (synced) {
+        jset(ledgerKey, ledger);
+        emit('account:lb-synced', { synced, uid });
+      }
+      if (again) scheduleLbAutoSync(65000);
+      return { synced, skipped, failed };
+    })().finally(() => { lbSyncing = null; });
+    return lbSyncing;
+  }
+
   /* ---------- public API ---------- */
   root.Account = {
     open: openDialog,
     openSettings,
     logout,
     user: publicUser,
+    uid: () => (user ? user.uid : LS.get(K.uid)),
+    nick: () => LS.get(K.nick) || '',
+    setNick: (v) => {
+      const n = String(v || '').trim();
+      if (!/^[A-Za-z0-9_-]{3,20}$/.test(n)) return false;
+      LS.set(K.nick, n);
+      emit('icse:pref', { nick: n });
+      emit('account:data', { nick: n });
+      scheduleLbAutoSync(200);
+      return true;
+    },
+    syncLeaderboards,
+    getToken: async () => {
+      if (!user) await init().catch(() => {});
+      return user ? user.getIdToken() : null;
+    },
     signedIn,
     isAdmin: () => adminFlag,
     recent,
     forget,
     confirmFinish,
+    gateDownload,
     status: () => status
   };
 

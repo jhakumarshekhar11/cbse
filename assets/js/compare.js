@@ -4,7 +4,6 @@
 // a search picker, continuous-scroll pages and basic zoom in/out.
 (() => {
   'use strict';
-  const lib = window.pdfjsLib;
   const CFG = window.ICSE_CONFIG;
   const $ = (id) => document.getElementById(id);
   const el = {
@@ -13,7 +12,7 @@
     pick: $('cmpPick'), refs: $('cmpRefs'), search: $('cmpSearch'), results: $('cmpResults'),
     scroll: $('cmpScroll'), pages: $('cmpPages'), status: $('cmpStatus')
   };
-  if (!el.toggle || !el.pane || !lib) return;
+  if (!el.toggle || !el.pane) return;
 
   const MIN_SCALE = 0.3, MAX_SCALE = 6;
   const App = () => window.App;
@@ -264,7 +263,11 @@
     setStatus('loading', 'Loading');
     const token = ++S.token;
     try {
-      const task = lib.getDocument({ url: res.file });
+      const lib = await window.ICSE_LOAD.pdfjs();
+      if (token !== S.token) return;
+      const cmpOpts = { url: res.file };
+      if (res.file && !res.file.startsWith('blob:') && !res.file.startsWith('data:')) cmpOpts.httpHeaders = { 'X-Requested-By': 'icse-ui' };
+      const task = lib.getDocument(cmpOpts);
       S.task = task;
       const doc = await task.promise;
       if (token !== S.token) { doc.destroy(); return; }
@@ -325,7 +328,9 @@
     const m = /Q\.?\s*(\d+)/i.exec(String(qRef || ''));
     if (!m) return null;
     const num = m[1];
-    const re = new RegExp('(?:\\bQuestion\\s+' + num + '\\b|\\bQ\\.?\\s*' + num + '\\b|(?<![\\d(])\\b' + num + '\\.(?!\\d))', 'i');
+    let re;
+    try { re = new RegExp('(?:\\bQuestion\\s+' + num + '\\b|\\bQ\\.?\\s*' + num + '\\b|(?<![\\d(])\\b' + num + '\\.(?!\\d))', 'i'); }
+    catch { re = new RegExp('(?:\\bQuestion\\s+' + num + '\\b|\\bQ\\.?\\s*' + num + '\\b|\\b' + num + '\\.(?!\\d))', 'i'); }   // older Safari has no lookbehind
     for (let i = 0; i < pages.length; i++) if (re.test(pages[i])) return i + 1;
     return null;
   }
