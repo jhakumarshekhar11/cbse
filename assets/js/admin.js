@@ -79,10 +79,14 @@
   const watchTotal = (r) => state.watching[r.id] || 0;
 
   /* ---------- toasts, dialogs ---------- */
-  function toast(msg) {
+  // Problems stay on screen longer than confirmations, and any toast goes away when tapped.
+  function toast(msg, opts = {}) {
     const host = $('#toasts');
-    const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg;
-    host.appendChild(t); setTimeout(() => t.remove(), 3200);
+    const err = opts.error !== undefined ? opts.error : /(could not|cannot|can\u2019t|failed|refus|enter |pick |choose |every |two |needs |must |fix |nothing to|no longer)/i.test(msg);
+    const t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : ''); t.textContent = msg;
+    t.setAttribute('role', err ? 'alert' : 'status'); t.title = 'Tap to dismiss';
+    t.addEventListener('click', () => t.remove());
+    host.appendChild(t); setTimeout(() => t.remove(), err ? 9000 : 4000);
   }
 
   const modals = [];
@@ -115,7 +119,7 @@
     if (top.closable) { e.preventDefault(); top.requestClose(); }
   });
 
-  function confirmDialog({ title, body, ok = 'Confirm', danger = false, cancel = 'Cancel' }) {
+  function confirmDialog({ title, body, ok = 'Confirm', danger = false, cancel = 'Cancel', setup = null }) {
     return new Promise((resolve) => {
       let answer = false;
       const m = modal(`<h3>${esc(title)}</h3><div class="body">${body || ''}</div>
@@ -123,6 +127,7 @@
       m.onClose = () => resolve(answer);
       m.card.querySelector('[data-no]').onclick = () => m.close();
       m.card.querySelector('[data-yes]').onclick = () => { answer = true; m.close(); };
+      if (setup) setup(m);
     });
   }
   function showError(err) {
@@ -131,10 +136,14 @@
     const m = modal(`<h3>That did not work</h3><p>${esc(msg)}</p><div class="row-acts"><button class="btn btn-primary" type="button" autofocus>OK</button></div>`, { cls: 'mid' });
     m.card.querySelector('button').onclick = () => m.close();
   }
-  async function withBusy(title, fn) {
-    const m = modal(`<div class="busy"><div class="spin"></div><div><b>${esc(title)}</b><span data-step>Starting</span></div></div>`, { cls: 'mid', closable: false });
+  // cancel: true adds a Cancel button for work that only reads (a preview). Saving to GitHub is never cancellable.
+  async function withBusy(title, fn, { cancel = false } = {}) {
+    const m = modal(`<div class="busy"><div class="spin"></div><div><b>${esc(title)}</b><span data-step>Starting</span><span class="slow" data-slow hidden>Still working. Large PDFs can take a minute, so please keep this tab open.</span></div></div>${cancel ? '<div class="row-acts"><button class="btn" type="button" data-cancel>Cancel</button></div>' : ''}`, { cls: 'mid', closable: false });
     const step = (t) => { const s = m.card.querySelector('[data-step]'); if (s) s.textContent = t; };
-    try { return await fn(step); } finally { m.close(); }
+    const CANCELLED = {};
+    const stop = new Promise((res) => { const b = m.card.querySelector('[data-cancel]'); if (b) b.onclick = () => res(CANCELLED); });
+    const slow = setTimeout(() => { const s = m.card.querySelector('[data-slow]'); if (s) s.hidden = false; }, 15000);
+    try { const r = await Promise.race([fn(step), stop]); return r === CANCELLED ? undefined : r; } finally { clearTimeout(slow); m.close(); }
   }
   function doneDialog({ title, body, url, again }) {
     const m = modal(`<div class="done">${icon('check')}</div><h3 style="margin-top:8px">${esc(title)}</h3><p>${body}</p>
@@ -165,10 +174,10 @@
   // warns first and counts down, so inactivity can still force a sign-out (the whole point of this timer)
   // without silently discarding a draft the moment it's noticed.
   let idleWarnShowing = false;
-  function idleWarn() {
+  function idleWarn(unsaved) {
     idleWarnShowing = true;
     let left = 30;
-    const m = modal(`<h3>Still there?</h3><div class="body"><p>You have unsaved changes that will be lost if you\u2019re signed out. Signing out in <b data-el="secs">${left}</b>s.</p></div>
+    const m = modal(`<h3>Still there?</h3><div class="body"><p>${unsaved ? 'You have unsaved changes that will be lost if you\u2019re signed out.' : 'For safety you are signed out after ' + AC.idleMinutes + ' minutes of inactivity. You will come back to the same tab.'} Signing out in <b data-el="secs">${left}</b>s.</p></div>
       <div class="row-acts"><button class="btn btn-primary" type="button" data-stay autofocus>Stay signed in</button></div>`, { cls: 'mid', closable: false });
     const secs = m.card.querySelector('[data-el="secs"]');
     const timer = setInterval(() => {
@@ -179,10 +188,7 @@
   }
   setInterval(() => {
     if (!state.user || idleWarnShowing) return;
-    if (Date.now() - state.last > AC.idleMinutes * 60000) {
-      if (hasUnsavedWork()) idleWarn();
-      else signOut('You were signed out after ' + AC.idleMinutes + ' minutes of inactivity.');
-    }
+    if (Date.now() - state.last > AC.idleMinutes * 60000) idleWarn(hasUnsavedWork());
   }, 10000);
 
   function showLogin(msg) {
@@ -207,8 +213,7 @@
     $('#who').textContent = 'Signed in as ' + user.login;
     $('#login').hidden = true; $('#console').hidden = false;
     await reload();
-    mountUpload();
-    show('upload');
+    show(tabFromHash() || SS.get('icse:adm:tab') || 'upload', { replace: true });
     loadCounts(); refreshHead();
   }
 
@@ -228,10 +233,11 @@
     const actFresh = !force && cAct && Date.now() - cAct.t < ttl;
     if (dlFresh) state.live = cDl.v || {};
     if (actFresh) { state.opens = cAct.o || {}; state.exams = cAct.e || {}; }
+    const soft = (p) => Promise.resolve(p).catch(() => null);   // one failing counter must not block the others
     const [v, a, w] = await Promise.all([
-      dlFresh ? Promise.resolve(null) : C.fetchAll(),
-      actFresh ? Promise.resolve(null) : (C.fetchActivity ? C.fetchActivity() : Promise.resolve(null)),
-      C.fetchWatching ? C.fetchWatching(force) : Promise.resolve(null)
+      dlFresh ? Promise.resolve(null) : soft(C.fetchAll()),
+      actFresh ? Promise.resolve(null) : (C.fetchActivity ? soft(C.fetchActivity()) : Promise.resolve(null)),
+      C.fetchWatching ? soft(C.fetchWatching(force)) : Promise.resolve(null)
     ]);
     if (v) { state.live = v; try { localStorage.setItem('icse:counts2', JSON.stringify({ t: Date.now(), v })); } catch { /* ignore */ } }
     else if (!dlFresh && cDl) state.live = cDl.v || {};
@@ -273,11 +279,30 @@
       if (v === undefined) return;
       o[k] = v;
     });
-    Object.keys(r).forEach((k) => { if (!(k in o) && !ORDER.includes(k) && !k.startsWith('_') && k !== 'subject_name' && k !== 'accent') o[k] = r[k]; });
+    Object.keys(r).forEach((k) => { if (!(k in o) && !ORDER.includes(k) && !k.startsWith('_') && k !== 'subject_name' && k !== 'accent' && k !== 'popular') o[k] = r[k]; });
     return o;
   }
 
   // Re-reads the newest list from GitHub, applies the change to it, and commits.
+  // After a save, check the public site until it serves the new list, so you can see when a change is live.
+  let deployTimer = 0;
+  function watchDeploy(expected) {
+    const chip = $('#deployChip'); if (!chip) return;
+    clearTimeout(deployTimer);
+    const want = JSON.stringify(expected), t0 = Date.now();
+    const set = (cls, txt, title) => { chip.hidden = false; chip.className = 'chip dep ' + cls; chip.textContent = txt; chip.title = title || ''; };
+    set('busy', 'Deploying\u2026', 'Waiting for the site to show your change. This usually takes 1 to 2 minutes.');
+    const tick = async () => {
+      if (!state.user) return;
+      try {
+        const r = await fetch('/' + AC.dataPath + '?cb=' + Date.now(), { cache: 'no-store' });
+        if (r.ok && JSON.stringify(await r.json()) === want) { set('ok', 'Live on the site \u2713', 'The public site now shows your change.'); deployTimer = setTimeout(() => { chip.hidden = true; }, 90000); return; }
+      } catch { /* offline or not deployed yet: keep checking */ }
+      if (Date.now() - t0 > 8 * 60000) { set('warn', 'Not live yet', 'Still not showing after 8 minutes. Check the deployment in Cloudflare Pages.'); return; }
+      deployTimer = setTimeout(tick, 15000);
+    };
+    deployTimer = setTimeout(tick, 8000);
+  }
   async function commitMutation(message, mutate, { upserts = [], deletes = [] } = {}, step = () => {}) {
     step('Reading the latest list');
     const { data } = await GH.readJson();
@@ -291,9 +316,11 @@
     });
     state.data = next; state.headMsg = `${AC.commitPrefix} ${message}`;
     if (CFG.applyTiers) CFG.applyTiers(next);
-    renderAll(); refreshHead();
+    renderAll(); refreshHead(); watchDeploy(next);
     return c;
   }
+  const pdfUrl = (id) => `/${AC.pdfDir}/${id}.pdf`;
+  const fileOwner = (path) => state.data.resources.find((r) => r.file === path);   // who already uses this PDF path
   const filePath = (r) => GH.repoPath(String(r.file).replace(/^\//, ''));
 
   /* ---------- guess from file name ---------- */
@@ -353,6 +380,7 @@
     const magic = String.fromCharCode(...new Uint8Array(await file.slice(0, 5).arrayBuffer()));
     if (magic !== '%PDF-') throw new Error('This is not a real PDF. A file can end in .pdf without being one.');
     const buf = new Uint8Array(await file.arrayBuffer());
+    const pdfjsLib = await window.ICSE_LOAD.pdfjs();
     let doc;
     try { doc = await pdfjsLib.getDocument({ data: buf }).promise; }
     catch (e) { throw new Error(e && e.name === 'PasswordException' ? 'This PDF is password protected. Remove the password first.' : 'This PDF could not be opened. It may be damaged.'); }
@@ -373,6 +401,7 @@
     return out;
   }
   async function loadPdfText(blob) {
+    const pdfjsLib = await window.ICSE_LOAD.pdfjs();
     const doc = await pdfjsLib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) }).promise;
     const t = await pagesText(doc); doc.destroy(); return t;
   }
@@ -415,7 +444,7 @@
           <button class="btn sm" type="button" data-el="suggest" ${edit ? '' : 'hidden'}>Suggest from PDF</button>
           <button class="btn sm" type="button" data-el="clear" hidden>Remove</button>
         </div>
-        <p class="note" data-el="guessNote" hidden>Some fields were filled in from the file name. Check each one.</p>
+        <p class="note" data-el="guessNote" hidden>Fields marked \u201cfrom file name\u201d were guessed. Check each one; the mark goes away when you edit it.</p>
         <form class="fields glass" data-el="form" novalidate>
           <div class="field full"><label for="${'t' + uid}">Title</label><input type="text" id="${'t' + uid}" data-f="title" maxlength="120"></div>
           <div class="field"><label>Subject</label><select data-f="subject"></select></div>
@@ -500,7 +529,7 @@
       if (parts.length === 2) { const t = v.type && v.type !== 'Question Papers' ? slug(v.type.replace(/s$/, '')) : ''; return slug(parts.join('-') + (t ? '-' + t : '')); }
       return slug(v.title).slice(0, 48) || 'resource';
     }
-    const taken = (id) => state.data.resources.some((r) => r.id === id && (!edit || r.id !== res.id));
+    const taken = (id) => state.data.resources.some((r) => r.id === id && (!edit || r.id !== res.id)) || (!edit && !!fileOwner(pdfUrl(id)));
     function uniqueId(base) { let id = base, n = 2; while (taken(id)) id = base + '-' + n++; return id; }
 
     function check(forLive) {
@@ -547,6 +576,21 @@
     }
 
     let touched = false;
+    // Mark the fields that block saving, next to where you type, not only in the list below the form
+    function markInvalid(forLive) {
+      const v = val(), idv = f.id.value.trim();
+      const bad = (n, on) => n.setAttribute('aria-invalid', on && touched ? 'true' : 'false');
+      bad(f.title, !v.title);
+      bad(f.subject, !v.subject ? forLive : !subj(v.subject));
+      bad(f.type, !v.type ? forLive : !state.data.types.includes(v.type));
+      bad(f.year, isNaN(v.year) ? forLive : (v.year < 1990 || v.year > 2100));
+      bad(f.added, !/^\d{4}-\d{2}-\d{2}$/.test(v.added));
+      bad(f.id, !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(idv) || taken(idv));
+      bad(f.xmin, !isNaN(v.xmin) && !MIN_OK(v.xmin));
+      bad(f.xmarks, !isNaN(v.xmarks) && !MARKS_OK(v.xmarks));
+      bad(f.xpage, v.xms === 'page' && !noSchemeType(v.type) && !(v.xpage >= 2));
+      el('drop').classList.toggle('bad', touched && !edit && !st.file && forLive);
+    }
     function render() {
       const v = val();
       if (st.autoId && !edit) { f.id.value = uniqueId(baseId(v)); }
@@ -556,7 +600,7 @@
       if (!idv) { sub.className = 'sub'; sub.textContent = ''; }
       else if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(idv)) { sub.className = 'sub bad'; sub.textContent = 'Use lowercase letters, numbers and single hyphens.'; }
       else if (taken(idv)) { sub.className = 'sub bad'; sub.textContent = 'Already used. Pick another.'; }
-      else { sub.className = 'sub ok'; sub.textContent = edit ? 'The link name cannot change, so shared links keep working.' : 'Available: ' + location.origin + CFG.basePath + '?file=' + idv; }
+      else { sub.className = 'sub ok'; sub.textContent = edit ? 'The link name cannot change, so shared links keep working.' : (st.autoId ? 'Made from subject, year and type; type here to use your own. ' : '') + 'It cannot change after publishing. Link: ' + location.origin + CFG.basePath + '?file=' + idv; }
       const paper = isPaperType(v.type), cfg = examCfg();
       el('xbox').hidden = !paper;
       const nos = noSchemeType(v.type);
@@ -569,6 +613,7 @@
         f.xmarks.placeholder = 'Auto, default ' + X().defaultTotal(v.subject, cfg);
       }
       el('preview').innerHTML = previewHtml(val());
+      markInvalid(edit && !draftNow());
       // only show messages after the user has started typing or chose a file
       const list = touched ? errors.map((m) => `<li class="e">${icon('alert')}<span>${esc(m)}</span></li>`).concat(warnings.map((m) => `<li class="w">${icon('alert')}<span>${esc(m)}</span></li>`)) : [];
       el('issues').innerHTML = list.join('');
@@ -576,6 +621,7 @@
     const onInput = (e) => {
       touched = true;
       if (e.target === f.id) st.autoId = false;
+      const fld = e.target.closest && e.target.closest('.field'); if (fld) fld.classList.remove('guessed');
       render();
     };
     host.addEventListener('input', onInput); host.addEventListener('change', onInput);
@@ -599,7 +645,7 @@
       const d = KW.describe({ subjectName: o.subject ? o.subject.name : '', type: o.type, year: o.year, topics: st.result.topics, marking: st.result.marking && !nos, answerKey: st.result.answerKey && !nos });
       if (force || !f.desc.value.trim() || f.desc.value === st.lastDesc) { f.desc.value = d; st.lastDesc = d; descSub.textContent = 'Written from the PDF. Edit it if you like.'; }
     }
-    function analyze(pages, force) {
+    function analyze(pages, force, keepDesc) {
       const r = st.result = KW.analyze(pages, kwOpts());
       if (noSchemeType(kwOpts().type)) { r.marking = false; r.answerKey = false; r.tags = r.tags.filter((t) => !/marking scheme|answer key/i.test(t)); }
       if (!r.hasText) {
@@ -609,7 +655,7 @@
       st.suggest = r.tags;
       if (force) { const have = new Set(curTags().map((x) => x.toLowerCase())); f.tags.value = curTags().concat(r.tags.slice(0, 6).filter((x) => !have.has(x))).join(', '); }
       else if (!curTags().length) f.tags.value = r.tags.slice(0, 6).join(', ');
-      writeDesc(force); drawChips(); touched = true; render();
+      writeDesc(force && !keepDesc); drawChips(); touched = true; render();
     }
     kwBox.addEventListener('click', (e) => {
       const one = e.target.closest('[data-kw]'), all = e.target.closest('[data-kwall]');
@@ -628,7 +674,11 @@
         if (!pages) {
           pages = await withBusy('Reading the PDF', async (step) => { step('Fetching it from GitHub'); return loadPdfText(await GH.fetchBlob(res.file)); });
         }
-        analyze(pages, true);
+        let keepDesc = false;
+        if (f.desc.value.trim() && f.desc.value !== st.lastDesc) {
+          keepDesc = !(await confirmDialog({ title: 'Replace your description?', body: '<p>You wrote this description yourself. Suggest from PDF can write a new one over it. Tags are only ever added, never removed.</p>', ok: 'Replace description', cancel: 'Keep mine' }));
+        }
+        analyze(pages, true, keepDesc);
         toast(st.result.hasText ? 'Suggestions added' : 'No readable text in this PDF');
       } catch (e) { showError(e); }
     });
@@ -660,7 +710,10 @@
         let pages = st.pdf && st.pdf.text;
         if (!pages && !edit) { toast('Choose a PDF first.'); return; }
         if (!pages) pages = await withBusy('Reading the PDF', async (step) => { step('Fetching it from GitHub'); return loadPdfText(await GH.fetchBlob(res.file)); });
-        applyExam(X() ? X().infoFromPages(pages, (CFG.exam || {}).schemeWords) : null, true);
+        const info = X() ? X().infoFromPages(pages, (CFG.exam || {}).schemeWords) : null;
+        const hasOwn = f.xmin.value || f.xmarks.value || f.xms.value !== 'auto' || f.xpage.value;
+        const replace = !hasOwn || await confirmDialog({ title: 'Replace your exam settings?', body: '<p>You already set a writing time, total marks or marking scheme page. Reading the PDF can replace them with what it finds.</p>', ok: 'Replace with the PDF values', cancel: 'Keep mine, fill only empty boxes' });
+        applyExam(info, !!replace);
       } catch (e) { showError(e); }
     });
     f.xms.addEventListener('change', render);
@@ -676,20 +729,28 @@
     ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
     drop.addEventListener('drop', (e) => {
       const files = [...e.dataTransfer.files];
-      if (!edit && files.length > 1 && onSwitchBulk) { onSwitchBulk(files); return; }
+      if (!edit && files.length > 1 && onSwitchBulk) { switchToBulk(files); return; }
       if (files.length > 1) toast('One PDF at a time. Using the first file.');
       if (files[0]) takeFile(files[0]);
     });
     input.addEventListener('change', () => {
       const files = [...input.files];
       input.value = '';
-      if (!edit && files.length > 1 && onSwitchBulk) { onSwitchBulk(files); return; }
+      if (!edit && files.length > 1 && onSwitchBulk) { switchToBulk(files); return; }
       if (files[0]) takeFile(files[0]);
     });
 
+    // choosing several files means bulk upload; don't throw away a form someone has started filling in
+    async function switchToBulk(files) {
+      if (touched && !(await confirmDialog({ title: 'Switch to bulk upload?', body: '<p>You chose more than one PDF, which opens bulk upload. The details you typed in this form will be discarded.</p>', ok: 'Switch and discard', danger: true, cancel: 'Keep editing' }))) return;
+      onSwitchBulk(files);
+    }
+    let takeSeq = 0;
     async function takeFile(file) {
+      const mine = ++takeSeq;
       try {
         const info = await inspectPdf(file);
+        if (mine !== takeSeq) return;   // a newer file was chosen while this one was being read
         if (st.url) URL.revokeObjectURL(st.url);
         st.file = file; st.pdf = info; st.url = URL.createObjectURL(file);
         el('info').hidden = false; el('clear').hidden = false;
@@ -699,12 +760,13 @@
           const g = guess(file.name);
           // Titles follow your existing pattern, e.g. "ICSE SPECIMEN 2025 Computer Applications"
           const sj = subj(g.subject);
-          const patterned = sj && g.year && /^(Specimen Papers|Previous Year Papers)$/.test(g.type)
+          const patterned = sj && g.year && /^(Sample Papers|Previous Year Papers)$/.test(g.type)
             ? `CBSE Class ${normClass(sj['class']) || state.adminClass} ${g.type === 'Sample Papers' ? 'SAMPLE ' : ''}${g.year} ${sj.name}` : '';
-          if (!f.title.value.trim()) f.title.value = patterned || g.title;
-          if (!f.subject.value && g.subject) f.subject.value = g.subject;
-          if (!f.type.value && g.type) f.type.value = g.type;
-          if (!f.year.value && g.year) f.year.value = g.year;
+          const guessedIn = (n) => { const fld = n.closest('.field'); if (fld) fld.classList.add('guessed'); };
+          if (!f.title.value.trim()) { f.title.value = patterned || g.title; guessedIn(f.title); }
+          if (!f.subject.value && g.subject) { f.subject.value = g.subject; guessedIn(f.subject); }
+          if (!f.type.value && g.type) { f.type.value = g.type; guessedIn(f.type); }
+          if (!f.year.value && g.year) { f.year.value = g.year; guessedIn(f.year); }
           st.guessed = true; el('guessNote').hidden = false;
         }
         el('suggest').hidden = false;
@@ -741,9 +803,20 @@
       const toDraft = action === 'draft' || action === 'unpublish' || (action === 'save' && draftNow());
       const { v, errors, warnings } = check(toLive);
       render();
-      if (errors.length) { host.querySelector('[data-el="issues"]').scrollIntoView({ block: 'center', behavior: 'smooth' }); return; }
+      markInvalid(toLive);
+      if (errors.length) {
+        const n = host.querySelector('[aria-invalid="true"]') || host.querySelector('.drop.bad');
+        if (n) { n.scrollIntoView({ block: 'center', behavior: 'smooth' }); if (n.focus) n.focus({ preventScroll: true }); }
+        else host.querySelector('[data-el="issues"]').scrollIntoView({ block: 'center', behavior: 'smooth' });
+        return;
+      }
       if (toLive && warnings.length) {
-        const ok = await confirmDialog({ title: 'Publish with warnings?', body: '<ul style="margin:10px 0 0;padding-left:18px;color:var(--muted)">' + warnings.map((w) => `<li>${esc(w)}</li>`).join('') + '</ul>', ok: 'Publish anyway' });
+        const fieldFor = (w) => (/description/i.test(w) ? 'desc' : /tags/i.test(w) ? 'tags' : /title/i.test(w) ? 'title' : /year/i.test(w) ? 'year' : '');
+        const ok = await confirmDialog({
+          title: 'Publish with warnings?', cancel: 'Go back and fix', ok: 'Publish anyway',
+          body: '<ul style="margin:10px 0 0;padding-left:18px;color:var(--muted)">' + warnings.map((w) => `<li>${esc(w)}${fieldFor(w) ? ` <button class="btn sm" type="button" data-goto="${fieldFor(w)}">Fix</button>` : ''}</li>`).join('') + '</ul>',
+          setup: (m) => m.card.querySelectorAll('[data-goto]').forEach((b) => { b.onclick = () => { m.close(); const n = f[b.dataset.goto]; if (n) { n.scrollIntoView({ block: 'center', behavior: 'smooth' }); n.focus({ preventScroll: true }); } }; })
+        });
         if (!ok) return;
       }
       try {
@@ -766,7 +839,7 @@
         step('Reading the PDF');
         const b64 = await GH.fileToBase64(st.file);
         return commitMutation(`Add: ${v.title}${asDraft ? ' (draft)' : ''}`, (data) => {
-          if (data.resources.some((x) => x.id === v.id)) throw new Error('This link name was just taken by another change. Pick a different one.');
+          if (data.resources.some((x) => x.id === v.id || x.file === r.file)) throw new Error('This link name was just taken by another change. Pick a different one.');
           data.resources.push(r); return data;
         }, { upserts: [{ path: filePath(r), base64: b64 }] }, step);
       });
@@ -794,7 +867,7 @@
           return data;
         }, { upserts, deletes }, step);
       });
-      toast('Saved. Cloudflare Pages will redeploy shortly.');
+      toast('Saved. The header shows when it is live on the site.');
       onSaved && onSaved('edit', c);
     }
 
@@ -802,6 +875,14 @@
     return {
       destroy() { if (st.url) URL.revokeObjectURL(st.url); host.removeEventListener('input', onInput); host.removeEventListener('change', onInput); host.innerHTML = ''; },
       reset() { /* fresh editor is mounted instead */ },
+      // Fill subject and year from something like a student's request. Matches the subject by name or id.
+      prefill(o) {
+        const want = String(o.subject || '').trim().toLowerCase();
+        const s = want && state.data.subjects.find((x) => x.id === want || x.name.toLowerCase() === want || x.name.toLowerCase().includes(want) || want.includes(x.name.toLowerCase()));
+        if (s) f.subject.value = s.id;
+        const y = parseInt(o.year, 10); if (y >= 1990 && y <= 2100) f.year.value = y;
+        touched = true; render(); (f.title).focus({ preventScroll: true });
+      },
       isDirty: () => touched   // the admin has typed, chosen a file, or clicked an action in this form
     };
   }
@@ -862,6 +943,7 @@
         <div class="bulk-head-btns">
           <button class="btn sm" type="button" data-el="toggleAll">Expand all</button>
           <button class="btn sm danger" type="button" data-el="removeErrs" hidden>Remove failed</button>
+          <button class="btn sm" type="button" data-el="jump" hidden>Go to first issue</button>
           <button class="btn sm" type="button" data-el="clearAll">Clear all</button>
         </div>
       </div>
@@ -892,7 +974,7 @@
 
     function idTakenElsewhere(id, excludeKey) {
       if (!id) return false;
-      if (state.data.resources.some((r) => r.id === id)) return true;
+      if (state.data.resources.some((r) => r.id === id) || fileOwner(pdfUrl(id))) return true;
       return st.items.some((it) => it.key !== excludeKey && it.status === 'ready' && it.id === id);
     }
 
@@ -971,7 +1053,7 @@
       else if (yr < 1990 || yr > 2100) errors.push('Year must be between 1990 and 2100.');
       else if (yr > new Date().getFullYear() + 1) warnings.push(`Year ${yr} is in the future.`);
       if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(id)) errors.push('Link name: lowercase letters, numbers and single hyphens only.');
-      else if (state.data.resources.some((r) => r.id === id)) errors.push(`Link name “${id}” is already used on the site.`);
+      else if (state.data.resources.some((r) => r.id === id) || fileOwner(pdfUrl(id))) errors.push(`Link name “${id}” is already used on the site.`);
       else if (st.items.some((o) => o.key !== it.key && o.status === 'ready' && o.id === id)) errors.push(`Link name “${id}” is duplicated in this batch.`);
       if (title && state.data.resources.some((r) => r.title.trim().toLowerCase() === title.toLowerCase())) warnings.push('Another resource on the site already has this title.');
       if (isPaperType(st.type)) {
@@ -1077,6 +1159,15 @@
           else if (idTakenElsewhere(idv, it.key)) { idSub.className = 'sub bad'; idSub.textContent = 'Already used.'; }
           else { idSub.className = 'sub ok'; idSub.textContent = '?file=' + idv; }
         }
+        const hiddenBad = errors.some((m) => /writing time|total marks|marking scheme/i.test(m));
+        if (hiddenBad && !it.expanded) {   // the problem is in the part that was folded away: open it
+          it.expanded = true; row.classList.add('open');
+          const more = row.querySelector('.bitem-more'); if (more) more.hidden = false;
+          const tg = row.querySelector('[data-ba-row="toggle"]'); if (tg) tg.textContent = 'Less';
+        }
+        const markX = (k, on) => { const n = row.querySelector(`[data-bf="${k}"]`); if (n) n.setAttribute('aria-invalid', on ? 'true' : 'false'); };
+        markX('xmin', !!(it.xmin && !MIN_OK(parseInt(it.xmin, 10)))); markX('xmarks', !!(it.xmarks && !MARKS_OK(parseInt(it.xmarks, 10))));
+        markX('xpage', errors.some((m) => /marking scheme/i.test(m)));
         if (issEl) {
           issEl.innerHTML = errors.map((m) => `<span class="bi-e">${icon('alert')}${esc(m)}</span>`).join('');
         }
@@ -1093,6 +1184,7 @@
       el('listHead').hidden = !hasItems;
       el('actions').hidden = !hasItems;
       el('removeErrs').hidden = !readErrCount;
+      el('jump').hidden = !errRows;
       const allOpen = readyItems.length > 0 && readyItems.every((it) => it.expanded);
       el('toggleAll').textContent = allOpen ? 'Collapse all' : 'Expand all';
       el('toggleAll').hidden = !readyItems.length;
@@ -1233,6 +1325,10 @@
     input.addEventListener('change', () => { addFiles(input.files); input.value = ''; });
 
     // List header actions
+    el('jump').addEventListener('click', () => {
+      const bad = host.querySelector('.bitem-st.bad'); const row = bad && bad.closest('[data-bkey]');
+      if (row) { row.scrollIntoView({ block: 'center', behavior: 'smooth' }); const n = row.querySelector('[aria-invalid="true"]'); if (n) n.focus({ preventScroll: true }); }
+    });
     el('toggleAll').addEventListener('click', () => {
       const ready = st.items.filter((it) => it.status === 'ready');
       const open = !ready.every((it) => it.expanded);
@@ -1392,8 +1488,8 @@
       try {
         const c = await withBusy(asDraft ? `Saving ${plural(ready.length, 'draft')}` : `Publishing ${plural(ready.length, 'paper')}`, (step) =>
           commitMutation(`Bulk add: ${label}${asDraft ? ' (draft)' : ''}`, (data) => {
-            const existing = new Set(data.resources.map((x) => x.id));
-            const clash = newResources.find((r) => existing.has(r.id));
+            const existing = new Set(data.resources.map((x) => x.id)), files = new Set(data.resources.map((x) => x.file));
+            const clash = newResources.find((r) => existing.has(r.id) || files.has(r.file));
             if (clash) throw new Error(`The link name “${clash.id}” was just taken by another change. Edit it and try again.`);
             newResources.forEach((r) => data.resources.push(r));
             return data;
@@ -1461,6 +1557,7 @@
     });
     state.editor = {
       destroy() { if (inner) inner.destroy(); host.innerHTML = ''; },
+      prefill: (o) => inner && inner.prefill && inner.prefill(o),
       isDirty: () => !!(inner && inner.isDirty())
     };
   }
@@ -1520,14 +1617,22 @@
     const lock = core && core.hasScheme(r, cfg);
     const scheme = noSchemeType(r.type) ? 'none (' + r.type + ' have no marking scheme)' : Number.isInteger(r.msFrom) ? (r.msFrom === 0 ? 'none, nothing hidden' : `from page ${r.msFrom} (set here)`) : lock ? 'found in the PDF when the exam starts' : 'not hidden (only specimen papers from ' + (cfg.schemeFromYear || 2025) + ' are)';
     const fixed = r.minutes > 0 && r.marks > 0;
-    return `<span class="badge xt${fixed ? ' fixed' : ''}" title="${esc(`Timed exam. Time: ${time}. Total marks: ${marks}. Marking scheme: ${scheme}.`)}">${icon('timer')}Timer${fixed ? '' : ' · auto'}</span>`;
+    return `<span class="badge xt${fixed ? ' fixed' : ''}" title="${esc(`Timed exam. Time: ${time}. Total marks: ${marks}. Marking scheme: ${scheme}.`)}">${icon('timer')}Timer${fixed ? ' · fixed' : ' · auto'}</span>`;
   }
 
+  const PAGE = 60;
+  const filtersOn = () => { const f = state.filters; return !!(f.q || f.subject || f.type || f.year || f.status || (f.cls && f.cls !== 'active')); };
+  function clearFilters() { state.filters.q = ''; state.filters.cls = 'active'; state.filters.subject = state.filters.type = state.filters.year = state.filters.status = ''; $('#lq').value = ''; if ($('#fClass')) $('#fClass').value = 'active'; renderFilters(); renderLibrary(); }
   function renderLibrary() {
     const list = filtered();
+    // show the first rows only, so a long list stays quick to scroll; a filter or sort change starts over
+    const sig = JSON.stringify([state.filters, state.sort]);
+    if (sig !== state.libSig) { state.libSig = sig; state.libLimit = PAGE; }
+    const shown = list.slice(0, state.libLimit || PAGE);
+    $('#fClear').hidden = !filtersOn();
     $('#libCount').textContent = state.data.resources.length;
     $$('.th').forEach((b) => b.classList.toggle('on', b.dataset.sort === state.sort.key));
-    const rows = list.map((r) => {
+    const rows = shown.map((r) => {
       const s = subj(r.subject), sel = state.selected.has(r.id);
       const isNew = r.added && (Date.now() - new Date(r.added + 'T00:00:00')) / 864e5 <= CFG.newDays;
       const tier = CFG.tierOf(r, openTotal(r));
@@ -1549,7 +1654,9 @@
           <button class="ib del" data-act="delete" type="button" aria-label="Delete ${esc(r.title)}" title="Delete">${icon('trash')}</button>
         </td></tr>`;
     });
-    $('#rows').innerHTML = rows.join('') || `<tr class="empty-row"><td colspan="12">${state.data.resources.length ? 'No resources match these filters.' : 'No resources yet. Upload your first PDF.'}</td></tr>`;
+    const more = list.length - shown.length;
+    $('#rows').innerHTML = rows.join('') + (more > 0 ? `<tr class="empty-row more-row"><td colspan="12"><button class="btn" type="button" data-more>Show ${Math.min(PAGE, more)} more</button> <button class="btn" type="button" data-all>Show all ${list.length}</button> <span class="dim">${more} not shown</span></td></tr>` : '')
+      || `<tr class="empty-row"><td colspan="12">${state.data.resources.length ? 'No resources match these filters. <button class="btn sm" type="button" data-clearf>Clear filters</button>' : 'No resources yet. Upload your first PDF.'}</td></tr>`;
     const totDl = list.reduce((a, r) => a + dlTotal(r), 0);
     const totOpen = list.reduce((a, r) => a + openTotal(r), 0);
     const totExam = list.reduce((a, r) => a + examTotal(r), 0);
@@ -1557,7 +1664,7 @@
     const setStat = (sel, n) => { const el = $(sel); if (el) { el.textContent = fmtCount(n); el.title = n.toLocaleString('en-IN'); } };
     setStat('#stDl', totDl); setStat('#stOpen', totOpen); setStat('#stExam', totExam); setStat('#stLive', totLive);
     const lw = $('#stLiveWrap'); if (lw) lw.classList.toggle('on', totLive > 0);
-    $('#libHint').textContent = list.length ? `${plural(list.length, 'resource')} shown. Totals above reflect the current filter (starting counts plus live Firestore counts).` : '';
+    $('#libHint').textContent = list.length ? `${plural(list.length, 'resource')} match. Totals above reflect the current filter (starting counts plus live Firestore counts). Timer badge: the exam button is on; \u201cauto\u201d means time, marks and marking scheme are read from the PDF when a student starts, and \u201cfixed\u201d means you set them.` : '';
     const n = state.selected.size;
     $('#bulkBar').hidden = !n; $('#bulkN').textContent = n + ' selected';
     const all = $('#selAll'); all.checked = list.length > 0 && list.every((r) => state.selected.has(r.id));
@@ -1569,7 +1676,8 @@
     try {
       let url = r.file;
       try {
-        const blob = await withBusy('Opening preview', async (step) => { step('Fetching the PDF from GitHub'); return GH.fetchBlob(r.file); });
+        const blob = await withBusy('Opening preview', async (step) => { step('Fetching the PDF from GitHub'); return GH.fetchBlob(r.file); }, { cancel: true });
+        if (!blob) return;   // cancelled
         if (previewing) URL.revokeObjectURL(previewing);
         previewing = url = URL.createObjectURL(blob);
       } catch (e) { /* fall back to the public URL */ }
@@ -1596,12 +1704,28 @@
   async function deleteResources(ids) {
     const items = ids.map((id) => state.data.resources.find((r) => r.id === id)).filter(Boolean);
     if (!items.length) return;
-    const ok = await confirmDialog({
-      title: items.length === 1 ? 'Delete this resource?' : `Delete ${items.length} resources?`,
-      body: `<p>${items.slice(0, 5).map((r) => esc(r.title)).join('<br>')}${items.length > 5 ? `<br>and ${items.length - 5} more` : ''}</p><p>The PDFs are removed from the site. You can use Undo last change right after, or restore from GitHub history.</p>`,
-      ok: 'Delete', danger: true
+    // three ways out: delete for good, hide it safely as a draft, or cancel
+    const choice = await new Promise((resolve) => {
+      let ans = 'cancel';
+      const m = modal(`<h3>${items.length === 1 ? 'Delete this resource?' : `Delete ${items.length} resources?`}</h3><div class="body">
+        <p>${items.slice(0, 5).map((r) => esc(r.title)).join('<br>')}${items.length > 5 ? `<br>and ${items.length - 5} more` : ''}</p>
+        <p><b>Deleting removes the PDF for good.</b> Links people have shared stop working, and the paper disappears from students\u2019 saved papers, history and Continue lists.</p>
+        <p>If you only want it off the site for now, <b>move it to drafts</b> instead. It stays safe and you can publish it again.</p></div>
+        <div class="row-acts"><button class="btn" data-c="cancel" type="button">Cancel</button><button class="btn btn-primary" data-c="draft" type="button">Move to drafts</button><button class="btn danger" data-c="delete" type="button">Delete for good</button></div>`, { cls: 'mid' });
+      m.onClose = () => resolve(ans);
+      m.card.querySelectorAll('[data-c]').forEach((b) => { b.onclick = () => { ans = b.dataset.c; m.close(); }; });
     });
-    if (!ok) return;
+    if (choice === 'cancel') return;
+    if (choice === 'draft') {
+      try {
+        await withBusy('Moving to drafts', (step) => commitMutation(items.length === 1 ? `Unpublish: ${items[0].title}` : `Unpublish ${items.length} resources`, (data) => {
+          data.resources.forEach((r) => { if (ids.includes(r.id)) { r.draft = true; r.updated = today(); } }); return data;
+        }, {}, step));
+        ids.forEach((id) => state.selected.delete(id)); renderLibrary();
+        toast(items.length === 1 ? 'Moved to drafts' : `Moved ${items.length} resources to drafts`);
+      } catch (e) { showError(e); }
+      return;
+    }
     try {
       const c = await withBusy('Deleting', (step) => commitMutation(items.length === 1 ? `Delete: ${items[0].title}` : `Delete ${items.length} resources`, (data) => {
         data.resources = data.resources.filter((r) => !ids.includes(r.id)); return data;
@@ -1637,6 +1761,9 @@
           data.resources.forEach((r) => {
             if (!ids.includes(r.id)) return;
             if (p.subject) r.subject = p.subject; if (p.type) r.type = p.type; if (p.year) r.year = p.year;
+            if (p.type) {   // exam settings only make sense on paper types, and a marking-scheme page only on types that have one
+              if (!isPaperType(r.type)) { delete r.minutes; delete r.marks; delete r.msFrom; } else if (noSchemeType(r.type)) delete r.msFrom;
+            }
             if (p.tier) { r.tier = p.tier === 'auto' ? undefined : p.tier; delete r.popular; }
             if (p.status) r.draft = p.status === 'draft';
             r.updated = today();
@@ -1649,6 +1776,12 @@
   }
 
   // library events
+  $('#fClear').addEventListener('click', clearFilters);
+  $('#rows').addEventListener('click', (e) => {
+    if (e.target.closest('[data-more]')) { state.libLimit = (state.libLimit || PAGE) + PAGE; renderLibrary(); }
+    else if (e.target.closest('[data-all]')) { state.libLimit = 1e9; renderLibrary(); }
+    else if (e.target.closest('[data-clearf]')) clearFilters();
+  });
   $('#lq').addEventListener('input', (e) => { state.filters.q = e.target.value; renderLibrary(); });
   $('#fClass').addEventListener('change', (e) => { state.filters.cls = e.target.value; state.filters.subject = ''; renderFilters(); renderLibrary(); });
   [['#fSubject', 'subject'], ['#fType', 'type'], ['#fYear', 'year'], ['#fStatus', 'status']].forEach(([s, k]) => $(s).addEventListener('change', (e) => { state.filters[k] = e.target.value; renderLibrary(); }));
@@ -1683,16 +1816,23 @@
     state.tax = {
       subjects: state.data.subjects.map((s) => ({ id: s.id, name: s.name, class: normClass(s['class']) || '10', accent: s.accent, code: s.code || '', altCode: s.altCode || '', isNew: false })),
       types: state.data.types.map((t) => ({ orig: t, name: t })), dirty: false,
-      removedNames: []   // names of subjects/types removed from this draft so far, for the confirm on Save
+      removedNames: [],   // names of subjects/types removed from this draft so far, for the confirm on Save
+      removedTypes: [],   // original names of removed types
+      base: JSON.stringify([state.data.subjects, state.data.types])   // what this draft started from
     };
     renderTax();
   }
+  const taxActs = (i, total, n, label, delAttrs, name) => `<span class="acts">
+        <button class="ib mv" type="button" data-k="up" aria-label="Move ${esc(label)} up" title="Move up" ${i === 0 ? 'disabled' : ''}>${icon('up')}</button>
+        <button class="ib mv" type="button" data-k="down" aria-label="Move ${esc(label)} down" title="Move down" ${i === total - 1 ? 'disabled' : ''}>${icon('down')}</button>
+        ${n ? `<button class="btn sm" type="button" data-k="move" title="Move these resources to another one, then remove this">Move ${n}\u2026</button>` : ''}
+        <button class="ib del" type="button" data-k="del" ${delAttrs} aria-label="Remove ${esc(name)}">${icon('trash')}</button></span>`;
   function renderTax() {
     const t = state.tax; if (!t) return;
     const count = (id) => state.data.resources.filter((r) => r.subject === id).length;
     const tcount = (name) => state.data.resources.filter((r) => r.type === name).length;
     const visSubjs = t.subjects.map((s, i) => ({ s, i })).filter(({ s }) => normClass(s['class']) === state.adminClass);
-    $('#subjList').innerHTML = (visSubjs.length ? '<div class="trow head" aria-hidden="true"><span></span><span>Subject</span><span>Numeric code</span><span>Alpha code</span><span></span><span></span></div>' : '') + visSubjs.map(({ s, i }) => {
+    $('#subjList').innerHTML = (visSubjs.length ? '<div class="trow head" aria-hidden="true"><span></span><span>Subject</span><span>Numeric code</span><span>Alpha code</span><span></span><span></span></div>' : '') + visSubjs.map(({ s, i }, pos) => {
       const n = s.isNew ? 0 : count(s.id);
       return `<div class="trow" data-i="${i}">
         <input type="color" value="${esc(s.accent)}" data-k="accent" aria-label="Accent colour for ${esc(s.name)}">
@@ -1700,7 +1840,7 @@
         <label class="fld f-code"><span>Numeric code</span><input type="text" value="${esc(s.code)}" data-k="code" maxlength="3" placeholder="Code" spellcheck="false" aria-label="Numeric subject code for ${esc(s.name)}"></label>
         <label class="fld f-alt"><span>Alpha code</span><input type="text" value="${esc(s.altCode)}" data-k="altCode" maxlength="4" placeholder="Alt code" spellcheck="false" aria-label="Alphanumeric subject code for ${esc(s.name)}"></label>
         <span class="cnt">${n ? plural(n, 'resource') : 'unused'}</span>
-        <button class="ib del" type="button" data-k="del" ${n ? 'disabled title="Move or delete its resources first"' : 'title="Remove subject"'} aria-label="Remove ${esc(s.name)}">${icon('trash')}</button>
+        ${taxActs(pos, visSubjs.length, n, s.name || 'subject', n ? 'disabled title="In use: use Move to put its resources elsewhere first"' : 'title="Remove subject"', s.name)}
       </div>`;
     }).join('') || '<p class="hint">No subjects yet.</p>';
     $('#typeList').innerHTML = t.types.map((x, i) => {
@@ -1708,7 +1848,7 @@
       return `<div class="trow type" data-i="${i}">
         <input type="text" value="${esc(x.name)}" data-k="name" maxlength="40" aria-label="Type name">
         <span class="cnt">${n ? plural(n, 'resource') : 'unused'}</span>
-        <button class="ib del" type="button" data-k="del" ${n ? 'disabled title="Move or delete its resources first"' : 'title="Remove type"'} aria-label="Remove ${esc(x.name)}">${icon('trash')}</button>
+        ${taxActs(i, t.types.length, n, x.name || 'type', n ? 'disabled title="In use: use Move to put its resources elsewhere first"' : 'title="Remove type"', x.name)}
       </div>`;
     }).join('') || '<p class="hint">No types yet.</p>';
     $('#taxSave').disabled = !t.dirty; $('#taxReset').disabled = !t.dirty;
@@ -1730,9 +1870,51 @@
   $('#typeList').addEventListener('click', (e) => {
     const b = e.target.closest('[data-k="del"]'); if (!b || b.disabled) return;
     const removed = state.tax.types.splice(b.closest('.trow').dataset.i, 1)[0];
-    if (removed && removed.orig) state.tax.removedNames.push(removed.name || '(unnamed type)');
+    if (removed && removed.orig) { state.tax.removedNames.push(removed.name || '(unnamed type)'); state.tax.removedTypes.push(removed.orig); }
     dirty(); renderTax();
   });
+  function taxRowActions(listSel, key, kind) {
+    $(listSel).addEventListener('click', (e) => {
+      const b = e.target.closest('[data-k="up"],[data-k="down"],[data-k="move"]'); if (!b || b.disabled) return;
+      const arr = state.tax[key], i = Number(b.closest('.trow').dataset.i);
+      if (b.dataset.k === 'move') return moveResources(kind, arr[i]);
+      const dir = b.dataset.k === 'up' ? -1 : 1;
+      let j = i + dir;
+      if (kind === 'subject') {
+        while (j >= 0 && j < arr.length && normClass(arr[j]['class']) !== state.adminClass) j += dir;
+      }
+      if (j < 0 || j >= arr.length) return;
+      [arr[i], arr[j]] = [arr[j], arr[i]]; dirty(); renderTax();
+      const nRow = $(`${listSel} .trow[data-i="${j}"]`), nb = nRow && nRow.querySelector(`[data-k="${b.dataset.k}"]`);
+      if (nb && !nb.disabled) nb.focus();   // keep your place after the list redraws
+    });
+  }
+  // Moves every resource out of a subject or type, so it can then be removed. Saved straight away as one commit.
+  function moveResources(kind, item) {
+    const isS = kind === 'subject', from = isS ? item.id : item.orig, label = isS ? item.name : item.orig;
+    const n = state.data.resources.filter((r) => (isS ? r.subject === from : r.type === from)).length;
+    const targets = isS ? state.data.subjects.filter((s) => s.id !== from && normClass(s['class']) === normClass(item['class'])).map((s) => [s.id, s.name]) : state.data.types.filter((x) => x !== from).map((x) => [x, x]);
+    if (!targets.length) return toast('There is nowhere to move them. Add another first.', { error: true });
+    const m = modal(`<h3>Move ${plural(n, 'resource')} out of \u201c${esc(label)}\u201d</h3><p>They are changed on the site right away. After that you can remove \u201c${esc(label)}\u201d.</p>
+      <div class="field"><label>Move to</label><select data-to>${targets.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select></div>
+      <div class="row-acts"><button class="btn" data-no type="button">Cancel</button><button class="btn btn-primary" data-yes type="button">Move ${n}</button></div>`, { cls: 'mid' });
+    m.card.querySelector('[data-no]').onclick = () => m.close();
+    m.card.querySelector('[data-yes]').onclick = async () => {
+      const to = m.card.querySelector('[data-to]').value; m.close();
+      try {
+        await withBusy('Moving resources', (step) => commitMutation(`Move ${plural(n, 'resource')} out of ${label}`, (data) => {
+          data.resources.forEach((r) => {
+            if (isS ? r.subject !== from : r.type !== from) return;
+            if (isS) r.subject = to;
+            else { r.type = to; if (!isPaperType(to)) { delete r.minutes; delete r.marks; delete r.msFrom; } else if (noSchemeType(to)) delete r.msFrom; }
+          });
+          return data;
+        }, {}, step));
+        renderTax(); toast(`Moved ${plural(n, 'resource')}. You can remove \u201c${label}\u201d now.`);
+      } catch (e) { showError(e); }
+    };
+  }
+  taxRowActions('#subjList', 'subjects', 'subject'); taxRowActions('#typeList', 'types', 'type');
   $('#addSubject').addEventListener('click', () => {
     const used = state.tax.subjects.length;
     state.tax.subjects.push({ id: '', name: '', class: state.adminClass || '10', accent: PALETTE[used % PALETTE.length], code: '', altCode: '', isNew: true }); dirty(); renderTax();
@@ -1742,15 +1924,25 @@
   $('#taxReset').addEventListener('click', resetTax);
   $('#taxSave').addEventListener('click', async () => {
     const t = state.tax, names = t.subjects.map((s) => s.name.trim()), tn = t.types.map((x) => x.name.trim());
-    if (names.some((n) => !n) || tn.some((n) => !n)) return toast('Every subject and type needs a name.');
-    const nameKeys = t.subjects.map((s) => (normClass(s['class']) || '10') + '|' + s.name.trim().toLowerCase());
-    if (new Set(nameKeys).size !== nameKeys.length) return toast('Two subjects in the same class have the same name.');
-    if (new Set(tn.map((n) => n.toLowerCase())).size !== tn.length) return toast('Two types have the same name.');
+    // say what is wrong AND show where: the box is outlined, scrolled to and focused
+    const flag = (listSel, i, k, msg) => {
+      const row = listSel === '#subjList' ? document.querySelector(`#subjList .trow[data-i="${i}"]`) : $$(listSel + ' .trow:not(.head)')[i];
+      const n = row && row.querySelector(`[data-k="${k}"]`);
+      if (n) { n.setAttribute('aria-invalid', 'true'); n.scrollIntoView({ block: 'center', behavior: 'smooth' }); n.focus({ preventScroll: true }); n.addEventListener('input', () => n.removeAttribute('aria-invalid'), { once: true }); }
+      toast(msg, { error: true });
+    };
+    const dupAt = (arr) => { const seen = new Set(); for (let i = 0; i < arr.length; i++) { const k = arr[i].toLowerCase(); if (k && seen.has(k)) return i; seen.add(k); } return -1; };
+    const nameKeys = t.subjects.map((s) => (s.name.trim() ? (normClass(s['class']) || '10') + '|' + s.name.trim().toLowerCase() : ''));
+    let at = names.findIndex((n) => !n); if (at >= 0) return flag('#subjList', at, 'name', 'This subject needs a name.');
+    at = tn.findIndex((n) => !n); if (at >= 0) return flag('#typeList', at, 'name', 'This type needs a name.');
+    at = dupAt(nameKeys); if (at >= 0) return flag('#subjList', at, 'name', 'Two subjects in the same class have the same name.');
+    at = dupAt(tn); if (at >= 0) return flag('#typeList', at, 'name', 'Two types have the same name.');
     const codeOk = (c) => !c || /^[A-Za-z0-9]{1,8}$/.test(c.trim());
-    if (t.subjects.some((s) => !codeOk(s.code) || !codeOk(s.altCode))) return toast('Subject codes can use letters and numbers only, up to 8 characters.');
+    at = t.subjects.findIndex((s) => !codeOk(s.code)); if (at >= 0) return flag('#subjList', at, 'code', 'Subject codes can use letters and numbers only, up to 8 characters.');
+    at = t.subjects.findIndex((s) => !codeOk(s.altCode)); if (at >= 0) return flag('#subjList', at, 'altCode', 'Subject codes can use letters and numbers only, up to 8 characters.');
     for (const key of ['code', 'altCode']) {
-      const vals = t.subjects.filter((s) => s[key].trim()).map((s) => (normClass(s['class']) || '10') + '|' + s[key].trim().toLowerCase());
-      if (new Set(vals).size !== vals.length) return toast('Two subjects in the same class share the same ' + (key === 'code' ? 'code' : 'alt code') + '.');
+      at = dupAt(t.subjects.map((s) => (s[key].trim() ? (normClass(s['class']) || '10') + '|' + s[key].trim() : '')));
+      if (at >= 0) return flag('#subjList', at, key, 'Two subjects in the same class share the same ' + (key === 'code' ? 'code' : 'alt code') + '.');
     }
     const taken = new Set(t.subjects.filter((s) => !s.isNew).map((s) => s.id));
     t.subjects.forEach((s) => { if (s.isNew) { const cls = normClass(s['class']) || '10'; let b = 'c' + cls + '-' + (slug(s.name) || 'subject'), id = b, n = 2; while (taken.has(id)) id = b + '-' + n++; s.id = id; taken.add(id); } });
@@ -1762,8 +1954,21 @@
       });
       if (!ok) return;
     }
+    // Timed exams, the no-marking-scheme rule and the title pattern are tied to these type names in config.js
+    const special = new Set([].concat((CFG.exam || {}).types || [], (CFG.exam || {}).noSchemeTypes || [], ['Sample Papers', 'Previous Year Papers']));
+    const hit = t.types.filter((x) => x.orig && special.has(x.orig) && x.name.trim() !== x.orig).map((x) => `${x.orig} → ${x.name.trim()} (renamed)`)
+      .concat(t.removedTypes.filter((n) => special.has(n)).map((n) => `${n} (removed)`));
+    if (hit.length) {
+      const ok = await confirmDialog({ title: 'This changes how timed exams work', body: `<p>${hit.map(esc).join('<br>')}</p><p>The Timed exam button, the “no marking scheme” rule and automatic titles are tied to these exact names in <b>config.js</b>. After this change, papers of the renamed type lose their timer until config.js is updated to match.</p>`, ok: 'Save anyway', danger: true });
+      if (!ok) return;
+    }
     try {
       await withBusy('Saving subjects and types', (step) => commitMutation('Update subjects and types', (data) => {
+        // someone else (another tab or admin) changed subjects or types since this draft was opened: don't overwrite it
+        if (JSON.stringify([data.subjects, data.types]) !== t.base) throw new Error('Subjects or types were changed somewhere else since you opened this tab. Reload the page and make your changes again.');
+        const keepS = new Set(t.subjects.map((s) => s.id)), keepT = new Set(t.types.map((x) => x.name.trim()));
+        const orphan = data.resources.find((r) => r.subject && !keepS.has(r.subject));
+        if (orphan) throw new Error(`“${orphan.title}” still uses a subject you removed. Move it first.`);
         data.subjects = t.subjects.map((s) => {
           const o = { id: s.id, name: s.name.trim(), class: normClass(s['class']) || '10', accent: s.accent };
           if (s.code.trim()) o.code = s.code.trim();
@@ -1773,10 +1978,12 @@
         const map = new Map(t.types.filter((x) => x.orig).map((x) => [x.orig, x.name.trim()]));
         data.types = t.types.map((x) => x.name.trim());
         data.resources.forEach((r) => { if (map.has(r.type)) r.type = map.get(r.type); });
+        const lost = data.resources.find((r) => r.type && !keepT.has(r.type));
+        if (lost) throw new Error(`“${lost.title}” still uses a type you removed. Move it first.`);
         return data;
       }, {}, step));
       state.tax.dirty = false; resetTax();
-      toast('Saved. Cloudflare Pages will redeploy shortly.');
+      toast('Saved. The header shows when it is live on the site.');
     } catch (e) { showError(e); }
   });
 
@@ -1788,7 +1995,8 @@
     state.tiers = {
       items: list.map((t) => ({ id: t.id, name: t.name, color: t.color || '#ffffff', min: t.min, note: t.note || '', code: !!t.code, isNew: false })),
       dirty: false,
-      removedNames: []   // names of tiers removed from this draft so far, for the confirm on Save
+      removedNames: [],   // names of tiers removed from this draft so far, for the confirm on Save
+      base: JSON.stringify(state.data.tiers || null)
     };
     renderTiers();
   }
@@ -1835,17 +2043,27 @@
     const rows = $$('#tierList .trow'); rows[rows.length - 1].querySelector('[data-k="name"]').focus();
   });
   $('#tierDefault').addEventListener('click', () => {
+    // the built-in list may not contain a tier that papers are pinned to; that would leave them with a dead badge
+    const keep = new Set(CFG.defaultTiers.map((x) => x.id));
+    const pinned = state.data.resources.filter((r) => r.tier && !keep.has(r.tier)).length;
+    if (pinned) return toast(`${plural(pinned, 'resource')} use a tier that the built-in list does not have. Move them to another badge first.`);
     const removedNames = state.tiers.removedNames.concat(state.tiers.items.filter((x) => !x.isNew).map((x) => x.name || '(unnamed tier)'));
-    state.tiers = { items: CFG.defaultTiers.map((t) => ({ id: t.id, name: t.name, color: t.color || '#ffffff', min: t.min, note: t.note || '', code: !!t.code, isNew: false })), dirty: true, removedNames };
+    state.tiers = { items: CFG.defaultTiers.map((t) => ({ id: t.id, name: t.name, color: t.color || '#ffffff', min: t.min, note: t.note || '', code: !!t.code, isNew: false })), dirty: true, removedNames, base: state.tiers.base };
     renderTiers(); toast('Built-in tiers loaded. Save to apply them.');
   });
   $('#tierReset').addEventListener('click', resetTiers);
   $('#tierSave').addEventListener('click', async () => {
     const t = state.tiers, names = t.items.map((x) => x.name.trim());
-    if (!t.items.length) return toast('Add at least one tier, or every paper loses its badge.');
-    if (names.some((n) => !n)) return toast('Every tier needs a name.');
-    if (new Set(names.map((n) => n.toLowerCase())).size !== names.length) return toast('Two tiers have the same name.');
-    if (t.items.some((x) => !Number.isInteger(x.min) || x.min < 1)) return toast('Each tier needs a whole-number view threshold of at least 1.');
+    const flagT = (i, k, msg) => {
+      const n = $$('#tierList .trow:not(.head)')[i] && $$('#tierList .trow:not(.head)')[i].querySelector(`[data-k="${k}"]`);
+      if (n) { n.setAttribute('aria-invalid', 'true'); n.scrollIntoView({ block: 'center', behavior: 'smooth' }); n.focus({ preventScroll: true }); n.addEventListener('input', () => n.removeAttribute('aria-invalid'), { once: true }); }
+      toast(msg, { error: true });
+    };
+    if (!t.items.length) return toast('Add at least one tier, or every paper loses its badge.', { error: true });
+    let at = names.findIndex((n) => !n); if (at >= 0) return flagT(at, 'name', 'This tier needs a name.');
+    const seenT = new Set(); at = names.findIndex((n) => { const k = n.toLowerCase(); if (seenT.has(k)) return true; seenT.add(k); return false; });
+    if (at >= 0) return flagT(at, 'name', 'Two tiers have the same name.');
+    at = t.items.findIndex((x) => !Number.isInteger(x.min) || x.min < 1); if (at >= 0) return flagT(at, 'min', 'Each tier needs a whole-number view threshold of at least 1.');
     const taken = new Set(t.items.filter((x) => !x.isNew).map((x) => x.id));
     t.items.forEach((x) => { if (x.isNew) { let b = slug(x.name) || 'tier', id = b, n = 2; while (taken.has(id)) id = b + '-' + n++; x.id = id; taken.add(id); } });
     if (t.removedNames.length) {
@@ -1859,6 +2077,7 @@
     const sorted = [...t.items].sort((a, b) => a.min - b.min);
     try {
       await withBusy('Saving tiers', (step) => commitMutation('Update view tiers', (data) => {
+        if (JSON.stringify(data.tiers || null) !== t.base) throw new Error('The tiers were changed somewhere else since you opened this tab. Reload the page and try again.');
         data.tiers = sorted.map((x) => {
           const o = { id: x.id, name: x.name.trim(), min: x.min, color: x.color || '#ffffff' };
           if (x.note.trim()) o.note = x.note.trim();
@@ -1868,7 +2087,7 @@
         return data;
       }, {}, step));
       resetTiers();
-      toast('Saved. Cloudflare Pages will redeploy shortly.');
+      toast('Saved. The header shows when it is live on the site.');
     } catch (e) { showError(e); }
   });
 
@@ -1921,7 +2140,7 @@
         return data;
       }, {}, step));
       resetXd();
-      toast('Saved. Cloudflare Pages will redeploy shortly.');
+      toast('Saved. The header shows when it is live on the site.');
     } catch (e) { showError(e); }
   });
 
@@ -1931,7 +2150,8 @@
     const C = window.ICSE_COUNTER;
     if (!C || !C.ready() || !C.fetchPoll) { box.innerHTML = '<p class="hint">Firebase is not configured.</p>'; return; }
     box.innerHTML = '<p class="hint">Loading poll…</p>';
-    const res = await C.fetchPoll();
+    let res = null;
+    try { res = await C.fetchPoll(); } catch { res = null; }
     if (!res) { box.innerHTML = '<p class="err">Could not load poll results from Firestore. Check your Firestore rules for stats/poll.</p>'; return; }
     const yes = res.yes || 0, no = res.no || 0, tot = yes + no;
     const yp = tot ? Math.round((yes / tot) * 100) : 0;
@@ -1954,21 +2174,54 @@
     const C = window.ICSE_COUNTER;
     if (!C || !C.ready() || !C.fetchRequests) { box.innerHTML = '<p class="hint">Firebase is not configured.</p>'; return; }
     box.innerHTML = '<p class="hint">Loading requests…</p>';
-    const list = await C.fetchRequests();
+    let list = null;
+    try { list = await C.fetchRequests(); } catch { list = null; }
     if (!list) { box.innerHTML = '<p class="err">Could not load requests from Firestore. Check your Firestore rules for requests.</p>'; return; }
-    if (cnt) cnt.textContent = list.length;
-    box.innerHTML = list.length ? list.map((r) => `
-      <div class="act req-item">
+    // Requests cannot be deleted (the rules forbid it), so "Hide" is remembered in this browser only.
+    const HK = 'icse:adm:reqHidden';
+    let hid = []; try { hid = JSON.parse(localStorage.getItem(HK) || '[]'); } catch { hid = []; }
+    const keyOf = (r) => String(r.at) + '|' + String(r.text || '').slice(0, 60);
+    state.reqList = list; state.reqKey = keyOf; state.reqHK = HK;
+    const hidden = new Set(hid), shown = state.reqShowHidden ? list : list.filter((r) => !hidden.has(keyOf(r)));
+    const nHidden = list.filter((r) => hidden.has(keyOf(r))).length;
+    if (cnt) cnt.textContent = list.length - nHidden;
+    const tools = (nHidden ? `<button class="btn sm" type="button" data-req="toggle">${state.reqShowHidden ? 'Hide the ' + nHidden + ' hidden' : 'Show ' + nHidden + ' hidden'}</button> ` : '') + (list.length >= 100 ? '<span class="hint">Showing the newest 100.</span>' : '');
+    box.innerHTML = (tools ? `<div class="req-tools">${tools}</div>` : '') + (shown.length ? shown.map((r) => `
+      <div class="act req-item${hidden.has(keyOf(r)) ? ' is-hidden' : ''}" data-rk="${esc(keyOf(r))}">
         <div class="tx">
           <div class="req-meta">
             ${r.subject ? `<span class="badge req-b">${esc(r.subject)}</span>` : ''}
             ${r.year ? `<span class="badge req-b">${esc(r.year)}</span>` : ''}
-            <span class="req-at">${r.at ? esc(ago(new Date(r.at).toISOString())) : ''}</span>
+            <span class="req-at">${Number.isFinite(r.at) && r.at > 0 && r.at < 8.64e15 ? esc(ago(new Date(r.at).toISOString())) : ''}</span>
           </div>
           <p class="req-txt">${esc(r.text)}</p>
+          <div class="req-acts">
+            <button class="btn sm" type="button" data-req="upload">${icon('upload')}Upload this paper</button>
+            <button class="btn sm" type="button" data-req="copy">Copy</button>
+            <button class="btn sm" type="button" data-req="hide">${hidden.has(keyOf(r)) ? 'Unhide' : 'Hide'}</button>
+          </div>
         </div>
-      </div>`).join('') : '<p class="hint">No missing paper requests yet.</p>';
+      </div>`).join('') : '<p class="hint">' + (list.length ? 'All requests are hidden.' : 'No missing paper requests yet.') + '</p>');
   }
+  $('#reqList').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-req]'); if (!b) return;
+    if (b.dataset.req === 'toggle') { state.reqShowHidden = !state.reqShowHidden; return renderRequests(); }
+    const item = b.closest('[data-rk]'); const r = item && (state.reqList || []).find((x) => state.reqKey(x) === item.dataset.rk); if (!r) return;
+    if (b.dataset.req === 'copy') {
+      try { await navigator.clipboard.writeText(r.text || ''); toast('Copied'); } catch { toast('Could not copy. Select the text and copy it.', { error: true }); }
+    } else if (b.dataset.req === 'hide') {
+      let hid = []; try { hid = JSON.parse(localStorage.getItem(state.reqHK) || '[]'); } catch { hid = []; }
+      const k = state.reqKey(r), i = hid.indexOf(k);
+      if (i >= 0) hid.splice(i, 1); else hid.push(k);
+      try { localStorage.setItem(state.reqHK, JSON.stringify(hid.slice(-300))); } catch { /* storage blocked: the hide lasts until the page reloads */ }
+      renderRequests();
+    } else if (b.dataset.req === 'upload') {
+      if (state.editor && state.editor.isDirty() && !(await confirmDialog({ title: 'Replace the upload form?', body: '<p>The upload form has details that are not saved. Filling it from this request discards them.</p>', ok: 'Replace', danger: true, cancel: 'Keep it' }))) return;
+      state.uploadMode = 'single'; if (state.editor) { state.editor.destroy(); state.editor = null; }
+      show('upload'); if (state.editor && state.editor.prefill) state.editor.prefill(r);
+      toast('Subject and year filled in. Choose the PDF to continue.');
+    }
+  });
 
   if ($('#refreshPollBtn')) $('#refreshPollBtn').addEventListener('click', () => renderPoll());
   if ($('#refreshReqBtn')) $('#refreshReqBtn').addEventListener('click', () => renderRequests());
@@ -1991,9 +2244,14 @@
     } catch (e) { h.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
   }
 
+  window.ADM_UI = { confirmDialog, toast };   // used by admin-arena.js
+
   /* ---------- header, tabs ---------- */
-  function show(tab) {
-    state.tab = tab;
+  const TABS = ['upload', 'library', 'taxonomy', 'activity', 'analytics', 'arena'];
+  const tabFromHash = () => { const h = location.hash.replace('#', ''); return TABS.includes(h) ? h : null; };
+  function show(tab, { fromHash = false, replace = false } = {}) {
+    state.tab = tab; SS.set('icse:adm:tab', tab);
+    if (!fromHash && location.hash !== '#' + tab) { try { history[replace ? 'replaceState' : 'pushState'](null, '', '#' + tab); } catch { /* ignore */ } }
     $$('[data-tab]').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab));
     $$('[data-panel]').forEach((p) => { p.hidden = p.dataset.panel !== tab; });
     if (tab === 'upload' && (!state.editor || !state.editor.isDirty())) mountUpload(state.uploadMode);
@@ -2012,6 +2270,14 @@
   }
   renderAdminClassUI();
   $('.tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) show(b.dataset.tab); });
+  window.addEventListener('hashchange', () => { const t = tabFromHash(); if (state.user && t && t !== state.tab) show(t, { fromHash: true }); });
+  // a dot on a tab that holds changes nobody has saved yet
+  function updateDots() {
+    const tax = !!((state.tax && state.tax.dirty) || (state.tiers && state.tiers.dirty) || (state.xd && state.xd.dirty));
+    const up = !!(state.editor && state.editor.isDirty && state.editor.isDirty());
+    [['taxonomy', tax], ['upload', up]].forEach(([t, on]) => { const b = document.querySelector(`.tabs [data-tab="${t}"]`); if (b) { b.toggleAttribute('data-dirty', on); b.title = on ? 'Unsaved changes' : ''; } });
+  }
+  setInterval(updateDots, 700);
 
   function renderAll() {
     renderFilters(); renderLibrary();
@@ -2043,7 +2309,16 @@
 
   // Hooks the shared reader expects
   window.App = {
-    fileName: (r) => slug(r.title || 'resource') + '.pdf', reportHref: () => '#', download: () => {}, toggleSave: () => {},
+    fileName: (r) => slug(r.title || 'resource') + '.pdf', reportHref: () => '#', download: (r) => {
+      if (!r || !r.file) return;
+      const name = slug(r.title || 'resource') + '.pdf';
+      if (r.file.startsWith('blob:') || r.file.startsWith('data:')) {
+        const a = document.createElement('a'); a.href = r.file; a.download = name; a.click(); return;
+      }
+      fetch(r.file, { headers: { 'X-Requested-By': 'icse-ui' } }).then((res) => res.ok ? res.blob() : Promise.reject())
+        .then((blob) => { const u = URL.createObjectURL(blob), a = document.createElement('a'); a.href = u; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(u), 60000); })
+        .catch(() => {});
+    }, toggleSave: () => {},
     isSaved: () => false, share: () => {}, closeReader: () => Viewer.close(), pageChanged: () => {}, shareOpen: () => false
   };
 
