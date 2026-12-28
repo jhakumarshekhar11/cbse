@@ -7,14 +7,16 @@
   <meta name="robots" content="noindex, nofollow, noarchive, nosnippet">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#000000">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://cloudflareinsights.com https://api.github.com https://firestore.googleapis.com https://analyticsdata.googleapis.com https://accounts.google.com blob: data:; frame-src https://accounts.google.com/gsi/; worker-src 'self' blob:; base-uri 'self'; form-action 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://cloudflareinsights.com https://api.github.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://analyticsdata.googleapis.com https://accounts.google.com blob: data:; frame-src https://accounts.google.com/gsi/; worker-src 'self' blob:; base-uri 'self'; form-action 'none'; object-src 'none'">
   <script src="/assets/js/theme-boot.js"></script>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Instrument+Sans:wght@400..700&display=swap" rel="stylesheet">
+  <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Instrument+Sans:wght@400..700&display=swap">
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Instrument+Sans:wght@400..700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Instrument+Sans:wght@400..700&display=swap" rel="stylesheet"></noscript>
   <link rel="stylesheet" href="/assets/css/style.css">
-  <link rel="stylesheet" href="/assets/css/admin.css">
+  <link rel="stylesheet" href="/assets/css/admin.css?v=4">
 </head>
 <body class="adm">
 
@@ -54,7 +56,7 @@
 <div class="page">
 
   <!-- Sign in -->
-  <section id="login" class="login wrap" hidden>
+  <section id="login" class="login wrap" role="main" hidden>
     <div class="login-card glass">
       <h1>Admin</h1>
       <p class="lead">Sign in with GitHub to manage resources for <b id="repoName"></b>.</p>
@@ -88,6 +90,7 @@
         </div>
         <div class="grow"></div>
         <span class="who" id="who"></span>
+        <span class="chip dep" id="deployChip" role="status" hidden></span>
         <button class="btn theme-btn" id="themeBtn" type="button" aria-label="Switch to light mode" title="Switch to light mode"><svg class="ic i-sun"><use href="#i-sun"/></svg><svg class="ic i-moon"><use href="#i-moon"/></svg><span class="lb">Theme</span></button>
         <button class="btn" id="undoBtn" type="button" disabled aria-label="Undo last change" title="Undo last change"><svg class="ic"><use href="#i-undo"/></svg><span class="lb">Undo last change</span></button>
         <button class="btn" id="exportBtn" type="button" aria-label="Export JSON backup" title="Export JSON backup"><svg class="ic"><use href="#i-download"/></svg><span class="lb">Export JSON</span></button>
@@ -100,6 +103,7 @@
         <button role="tab" data-tab="taxonomy" aria-selected="false">Subjects and types</button>
         <button role="tab" data-tab="activity" aria-selected="false">Activity</button>
         <button role="tab" data-tab="analytics" aria-selected="false">Analytics</button>
+        <button role="tab" data-tab="arena" aria-selected="false">Arena</button>
       </nav>
     </header>
 
@@ -122,6 +126,7 @@
           <select id="fStatus" aria-label="Status">
             <option value="">All statuses</option><option value="live">Live</option><option value="draft">Draft</option><option value="timer">Has a timer</option>
           </select>
+          <button class="btn sm" id="fClear" type="button" hidden>Clear filters</button>
         </div>
         <div class="lib-stats glass" id="libStats" aria-label="Counter totals">
           <div class="lib-stat"><span class="lb">Downloads</span><b id="stDl">0</b></div>
@@ -206,6 +211,7 @@
         </div>
       </section>
       <section id="tab-analytics" data-panel="analytics" hidden><div id="anHost" class="an"></div></section>
+      <section id="tab-arena" data-panel="arena" hidden><div id="arenaHost"></div></section>
     </main>
   </div>
 </div>
@@ -244,18 +250,18 @@
 
 <div id="toasts" role="status" aria-live="polite"></div>
 
-<script src="/assets/vendor/pdf.min.js"></script>
-<script src="/assets/js/config.js"></script>
-<script src="/assets/js/firebase-config.js"></script>
-<script src="/assets/js/counter.js"></script>
-<script src="/assets/js/theme.js"></script>
-<script src="/assets/js/exam.js"></script>
-<script src="/assets/js/admin-config.js"></script>
-<script src="/assets/js/admin-gh.js"></script>
-<script src="/assets/js/viewer.js"></script>
-<script src="/assets/js/admin-keywords.js"></script>
-<script src="/assets/js/admin.js"></script>
-<script src="/assets/js/admin-analytics.js"></script>
-<script src="/assets/js/to-top.js"></script>
+<script defer src="/assets/js/config.js"></script>
+<script defer src="/assets/js/firebase-config.js"></script>
+<script defer src="/assets/js/counter.js"></script>
+<script defer src="/assets/js/theme.js"></script>
+<script defer src="/assets/js/exam.js"></script>
+<script defer src="/assets/js/admin-config.js"></script>
+<script defer src="/assets/js/admin-gh.js"></script>
+<script defer src="/assets/js/viewer.js"></script>
+<script defer src="/assets/js/admin-keywords.js"></script>
+<script defer src="/assets/js/admin.js"></script>
+<script defer src="/assets/js/admin-analytics.js"></script>
+<script defer src="/assets/js/admin-arena.js?v=3"></script>
+<script defer src="/assets/js/to-top.js"></script>
 </body>
 </html>

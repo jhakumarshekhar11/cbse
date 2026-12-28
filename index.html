@@ -27,7 +27,10 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Instrument+Sans:wght@400..700&display=swap" rel="stylesheet">
+  <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Instrument+Sans:wght@400..700&display=swap">
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Instrument+Sans:wght@400..700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Instrument+Sans:wght@400..700&display=swap" rel="stylesheet"></noscript>
+  <link rel="preload" href="/data/resources.json" as="fetch" crossorigin>
   <link rel="stylesheet" href="/assets/css/style.css">
 </head>
 <body>
@@ -61,7 +64,6 @@
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
   <symbol id="i-split" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></symbol>
   <symbol id="i-stack" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/></symbol>
-  <symbol id="i-toc" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></symbol>
 </svg>
 
 <div class="ambient" aria-hidden="true">
@@ -94,7 +96,7 @@
 <div class="page" id="page">
   <header class="nav wrap">
     <div class="nav-in glass">
-      <a class="back" id="backLink" href="https://shekharjha.tech">
+      <a class="back" id="backLink" href="https://shekharjha.tech" aria-label="Back to Shekhar Jha">
         <svg class="ic"><use href="#i-left"/></svg><span class="t">shekharjha.tech</span>
       </a>
       <a class="brand" href="/">CBSE <span>Resources</span></a>
@@ -104,6 +106,9 @@
           <button type="button" data-cls="12" aria-pressed="false">Class 12</button>
         </div>
         <a class="pill nav-about" href="/about/">About</a>
+        <a class="pill" href="/acc/" title="Account, Leaderboards and Paper Duels">
+          <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6M18 9h1.5a2.5 2.5 0 0 0 0-5H18M4 22h16M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg><span class="lbl">Arena</span>
+        </a>
       <button class="ib theme-btn" id="themeBtn" type="button" aria-label="Switch to light mode" title="Switch to light mode"><svg class="ic i-sun"><use href="#i-sun"/></svg><svg class="ic i-moon"><use href="#i-moon"/></svg><span class="nav-lbl">Theme</span></button>
       <button class="pill" id="savedBtn" type="button" aria-pressed="false" aria-label="Saved resources" title="Show only saved resources">
         <svg class="ic"><use href="#i-bookmark"/></svg><span class="lbl">Saved</span> <span class="n" id="savedCount">0</span>
@@ -121,6 +126,17 @@
       <p id="xBannerText"></p>
       <button class="btn btn-primary" id="xBannerA" type="button">Resume</button>
       <button class="btn" id="xBannerB" type="button">End exam</button>
+    </div>
+
+    <div class="isc-banner glass" id="hubBanner" role="region" aria-label="Student Hub announcement" hidden>
+      <span class="badge new">New</span>
+      <p><strong>Student Hub is live</strong> — climb the Leaderboards, challenge friends or strangers to timed Paper Duels, and sync your exam progress across devices.</p>
+      <div class="isc-b-acts">
+        <a class="btn btn-primary" href="/acc/">Open Hub</a>
+        <button class="ib" id="hubBannerClose" type="button" aria-label="Dismiss announcement" title="Dismiss">
+          <svg class="ic" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
     </div>
 
     <section class="hero" aria-labelledby="h1">
@@ -233,7 +249,6 @@
           <button class="x-fin" id="xFinish" type="button">Finish</button>
         </div>
 
-        <button class="ib" id="vOutline" type="button" aria-pressed="false" aria-label="Chapters and sections" title="Chapters and sections" hidden><svg class="ic"><use href="#i-toc"/></svg></button>
 
         <div class="grp" role="group" aria-label="Page navigation">
           <button class="ib" id="vPrev" type="button" aria-label="Previous page" title="Previous page (←)"><svg class="ic"><use href="#i-up"/></svg></button>
@@ -260,15 +275,6 @@
     </div>
 
     <div class="v-body" id="vBody">
-      <div class="v-outline" id="vOutlinePanel" hidden>
-        <div class="v-outline-head">
-          <span>Contents</span>
-          <button class="ib" id="vOutlineClose" type="button" aria-label="Close contents"><svg class="ic"><use href="#i-close"/></svg></button>
-        </div>
-        <div class="v-outline-list" id="vOutlineList"></div>
-      </div>
-      <div class="v-outline-scrim" id="vOutlineScrim" hidden></div>
-
       <div class="v-scroll" id="vScroll" tabindex="-1">
         <div class="v-pages" id="vPages"></div>
         <div class="v-status" id="vStatus"></div>
@@ -332,18 +338,16 @@
 <button type="button" class="pill glass to-top" id="toTop" aria-label="Back to top" tabindex="-1" aria-hidden="true"><svg class="ic" aria-hidden="true"><use href="#i-top"/></svg><span>Back to top</span></button>
 <div id="toasts" role="status" aria-live="polite"></div>
 
-<script src="/assets/vendor/pdf.min.js"></script>
-<script src="/assets/vendor/qrcode.min.js"></script>
-<script src="/assets/js/config.js"></script>
-<script src="/assets/js/analytics.js"></script>
-<script src="/assets/js/theme.js"></script>
-<script src="/assets/js/nav.js"></script>
-<script src="/assets/js/viewer.js"></script>
-<script src="/assets/js/exam.js"></script>
-<script src="/assets/js/firebase-config.js"></script>
-<script src="/assets/js/counter.js"></script>
-<script src="/assets/js/app.js"></script>
-<script src="/assets/js/compare.js"></script>
-<script src="/assets/js/account.js"></script>
+<script defer src="/assets/js/config.js"></script>
+<script defer src="/assets/js/analytics.js"></script>
+<script defer src="/assets/js/theme.js"></script>
+<script defer src="/assets/js/nav.js"></script>
+<script defer src="/assets/js/viewer.js"></script>
+<script defer src="/assets/js/exam.js"></script>
+<script defer src="/assets/js/firebase-config.js"></script>
+<script defer src="/assets/js/counter.js"></script>
+<script defer src="/assets/js/app.js"></script>
+<script defer src="/assets/js/compare.js"></script>
+<script defer src="/assets/js/account.js"></script>
 </body>
 </html>

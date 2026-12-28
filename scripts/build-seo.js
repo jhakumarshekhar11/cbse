@@ -155,7 +155,7 @@ function main() {
       const size = r.size_kb ? fmtSize(r.size_kb) : '', pg = r.pages ? `${r.pages} page${r.pages === 1 ? '' : 's'}` : '';
       const facts = [pg, size].filter(Boolean).join(', ');
       const rcls = classOf(r);
-      const lead = `${one} for CBSE Class ${rcls} ${subj}, ${r.year}.${facts ? ' ' + facts + ',' : ''} free to read online or download.`.replace(/\.\s+(\d)/, '. $1').replace(',,', ',');
+      const lead = `${one} for CBSE Class ${rcls} ${subj}, ${r.year}.${facts ? ' ' + facts + ',' : ''} free to read online, free account to download.`.replace(/\.\s+(\d)/, '. $1').replace(',,', ',');
       const kinds = typeAliasesOf(r.type).slice(0, 3);
       const alsoLead = kinds.length ? ` Also searched as ${joinWords(kinds)}.` : '';
       const phrases = searchPhrases(r.subject, subj, r.type, r.year, 24);
@@ -260,7 +260,7 @@ function main() {
     if ((title + ' | CBSE Resources').length <= 70) title += ' | CBSE Resources';
     const names = [...g.items].sort(byDate).slice(0, 3).map((r) => tidy(r.title)).join('; ');
     const what = g.type ? (g.type === 'Previous Year Papers' ? (n === 1 ? 'previous year paper (PYQ, board question paper)' : 'previous year papers (PYQ, board question papers)') : lc(T)) : 'papers, notes and solutions';
-    const desc = trim(`Free CBSE Class ${cls} ${[subj, what, year].filter(Boolean).join(' ')} PDF${cisce ? ' as released by CBSE' : ''}. ${n} file${n === 1 ? '' : 's'}: ${names}. Read online or download, no sign up needed.`, 158);
+    const desc = trim(`Free CBSE Class ${cls} ${[subj, what, year].filter(Boolean).join(' ')} PDF${cisce ? ' as released by CBSE' : ''}. ${n} file${n === 1 ? '' : 's'}: ${names}. Read online with no sign up; a free account is needed to download.`, 158);
     const intro = `${n} free CBSE Class ${cls} ${[subj, g.type ? lc(T) : '', year].filter(Boolean).join(' ') || 'resource'}${g.type ? '' : n === 1 ? ' file' : ' files'} ` +
       `for the CBSE board exam. Read each PDF in your browser or download it.`;
     return { heading, title, desc, intro, T, n };
@@ -286,7 +286,7 @@ function main() {
     }
     const faq = [];
     const where = ['CBSE Class ' + cls, subj, type ? lc(w.T || type) : 'papers', year].filter(Boolean).join(' ');
-    faq.push([`Where can I download ${where} PDF?`, `Open any file on this page to read it online, or press Download to save the PDF. It is free and needs no account.`]);
+    faq.push([`Where can I download ${where} PDF?`, `Open any file on this page to read it online, or press Download to save the PDF. Reading needs no account; downloading needs a free account.`]);
     if (type === 'Sample Papers' || type === 'Sample Papers') {
       const y = Number(year);
       faq.push([`Does the ${lc(singular(type))}${year ? ' ' + year : ''} include the marking scheme?`,
@@ -433,7 +433,7 @@ function main() {
     copy: `<div class="seo-copy"><h2>Free CBSE Class 10 &amp; 12 papers, sample papers, sample papers and notes</h2>` +
       `<p>One place for CBSE Class 10 and Class 12 study material for the 2027 board exams: previous year board papers, CBSE sample papers, question banks, notes and solutions for English Language &amp; Literature, Mathematics (Standard &amp; Basic), Science, Social Science, Hindi (Course A &amp; B), Sanskrit, Information Technology, Artificial Intelligence, Computer Applications and French. Built by Shekhar Kumar Jha (an ICSE Class 10 student).</p>` +
       (siteKeywords.length ? `<p>Students also search for: ${esc(joinWords(siteKeywords))}.</p>` : '') +
-      `<p>Read every PDF in your browser, download it free, or run a timed exam with a countdown, a beep and a score history. An account is optional and keeps your bookmarks, exam history and place in each paper on all your devices.</p>` +
+      `<p>Read every PDF in your browser, run a timed exam with a countdown, a beep and a score history, or sign in free to download. An account keeps your bookmarks, exam history and place in each paper on all your devices.</p>` +
       `<p>This is an independent library and is not affiliated with CBSE or NCERT. Check the official CBSE website for the latest sample papers and notifications.</p></div>`,
     ld: [
       { '@context': 'https://schema.org', '@type': 'WebSite', name: 'CBSE Class 10 & 12 Resources', url: SITE + '/',

@@ -142,7 +142,7 @@
   /* ---------- data ---------- */
   async function load() {
     try {
-      const r = await fetch(CFG.dataUrl, { cache: 'no-cache' });
+      const r = await fetch(CFG.dataUrl);
       if (!r.ok) throw new Error(r.status);
       const data = await r.json();
       if (CFG.applyTiers) CFG.applyTiers(data);   // admin-edited tiers from resources.json, if any
@@ -301,7 +301,7 @@
     : `<a class="btn btn-primary" href="${esc(r.file)}" download="${esc(fileName(r))}" data-act="download" aria-label="Download ${esc(r.title)}">${icon('download')}Download</a>`;
   const dlMini = (r) => dlLocked(r)
     ? `<button class="btn" style="height:36px;padding:0 12px" type="button" disabled title="${LOCK_TIP}">${icon('download')}PDF</button>`
-    : `<a class="btn btn-primary" style="height:36px;padding:0 12px" href="${esc(r.file)}" download="${esc(fileName(r))}" data-act="download" aria-label="Download ${esc(r.title)}">${icon('download')}PDF</a>`;
+    : `<a class="btn btn-primary" style="height:36px;padding:0 12px" href="${esc(r.file)}" download="${esc(fileName(r))}" data-act="download" aria-label="PDF — Download ${esc(r.title)}">${icon('download')}PDF</a>`;
 
   const stat = (kind, ic, n, word) =>
     `<span class="st st-${kind}" title="${n} ${word}">${icon(ic)}<b data-${kind}="__ID__">${fmtCount(n)}</b><span class="vh"> ${word}</span></span>`;
@@ -465,12 +465,19 @@
       box.addEventListener('touchcancel', () => resume(700), { passive: true });
       box.addEventListener('wheel', () => { pause(); resume(900); }, { passive: true });
     }
+    let inView = true, half = track.scrollWidth / 2, boxW = box.clientWidth;
+    if (window.ResizeObserver) {
+      const ro = new ResizeObserver(() => { half = track.scrollWidth / 2; boxW = box.clientWidth; });
+      ro.observe(box); ro.observe(track);
+    }
+    if (window.IntersectionObserver) {
+      new IntersectionObserver((es) => { inView = es[0].isIntersecting; }, { rootMargin: '80px' }).observe(box);
+    }
     const SPEED = 38; // pixels per second
     const step = (ts) => {
       subjMarqueeRaf = requestAnimationFrame(step);
-      if (document.hidden || paused) { last = 0; return; }
-      const half = track.scrollWidth / 2;
-      if (half <= box.clientWidth) { last = 0; return; }
+      if (!inView || document.hidden || paused || document.documentElement.classList.contains('no-scroll')) { last = 0; return; }
+      if (half <= boxW) { last = 0; return; }
       if (!last) { last = ts; return; }
       const dt = Math.min(ts - last, 64) / 1000;
       last = ts;
@@ -492,7 +499,7 @@
       const items = pool.filter((r) => r.subject === s.id);
       if (!items.length) return '';
       const code = [s.code, s.altCode].filter(Boolean).join(', ');
-      return `<button class="subj glass gh" type="button" data-subject="${esc(s.id)}" style="--accent:${esc(s.accent)}" title="${esc(code ? s.name + ' (Code ' + code + ')' : s.name)}" aria-label="${esc(s.name)}, ${plural(items.length, 'resource')}">
+      return `<button class="subj glass gh" type="button" data-subject="${esc(s.id)}" style="--accent:${esc(s.accent)}" title="${esc(code ? s.name + ' (Code ' + code + ')' : s.name)}" aria-label="${esc(s.name)} ${items.length} ${items.length === 1 ? 'resource' : 'resources'}">
         <i class="dot"></i><span class="name">${esc(s.name)}</span><span class="cnt">${items.length}</span>
       </button>`;
     }).filter(Boolean);
@@ -525,12 +532,19 @@
       box.addEventListener('touchcancel', () => resume(700), { passive: true });
       box.addEventListener('wheel', () => { pause(); resume(900); }, { passive: true });
     }
+    let inView = true, half = track.scrollWidth / 2, boxW = box.clientWidth;
+    if (window.ResizeObserver) {
+      const ro = new ResizeObserver(() => { half = track.scrollWidth / 2; boxW = box.clientWidth; });
+      ro.observe(box); ro.observe(track);
+    }
+    if (window.IntersectionObserver) {
+      new IntersectionObserver((es) => { inView = es[0].isIntersecting; }, { rootMargin: '80px' }).observe(box);
+    }
     const SPEED = 28; // slightly gentler than subject pills so titles & buttons are easy to read
     const step = (ts) => {
       stripMarqueeRaf = requestAnimationFrame(step);
-      if (document.hidden || paused || state.recentExpanded) { last = 0; return; }
-      const half = track.scrollWidth / 2;
-      if (half <= box.clientWidth) { last = 0; return; }
+      if (!inView || document.hidden || paused || state.recentExpanded || document.documentElement.classList.contains('no-scroll')) { last = 0; return; }
+      if (half <= boxW) { last = 0; return; }
       if (!last) { last = ts; return; }
       const dt = Math.min(ts - last, 64) / 1000;
       last = ts;
@@ -577,7 +591,7 @@
     }
 
     const cards = items.map(miniHtml);
-    const dup = cards.map((h) => h.replace('<article ', '<article aria-hidden="true" ').replace(/<(a|button)/g, '<$1 tabindex="-1" '));
+    const dup = cards.map((h) => h.replace('<article ', '<article aria-hidden="true" ').replace(/<(a|button)/g, '<$1 tabindex="-1" '));
     el.strip.innerHTML = `<div class="strip-track">${cards.join('')}${dup.join('')}</div>`;
     startStripMarquee();
   }
@@ -769,7 +783,7 @@
         C.watch(r.id);
         state.watching[r.id] = Math.max(1, (state.watching[r.id] || 0) + 1);
         refreshWatchingUI();
-        setTimeout(() => loadWatching(true), 1500);
+        setTimeout(() => loadWatching(false), 1500);
       }
     }
     if (r) {
@@ -789,7 +803,21 @@
     }
   });
   // Every click on a Download button counts: the number on screen goes up at once, and the saved copy of the counts follows.
+  async function fetchAndSavePdf(url, name) {
+    const res = await fetch(url, { headers: { 'X-Requested-By': 'icse-ui' } });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objUrl; a.download = name; a.style.display = 'none';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 60000);
+  }
+
   function download(r) {
+    if (!r || !r.file) return;
+    // Downloading needs a free account: guests get the sign-in card instead (the download resumes after sign-in)
+    if (window.Account && Account.gateDownload && Account.gateDownload(r, () => download(r))) return;
     toast('Download started');
     nudgeOnDownload();
     const c = CFG.counter;
@@ -801,6 +829,7 @@
       if (cache && cache.v) { cache.v[r.id] = (cache.v[r.id] || 0) + 1; store.set('icse:counts2', cache); }
       refreshCounts();
     }
+    fetchAndSavePdf(r.file, fileName(r)).catch(() => toast('Download failed — try again'));
   }
 
   /* ---------- report + share ---------- */
@@ -825,7 +854,8 @@
     const link = shareLink(r);
     el.shName.textContent = r.title;
     el.shLink.value = link;
-    el.shQr.innerHTML = qrSvg(link);
+    el.shQr.innerHTML = '';
+    window.ICSE_LOAD.qrcode().then(() => { if (state.shareFor === r && !el.dlg.hidden) el.shQr.innerHTML = qrSvg(link); }).catch(() => {});
     el.shReport.href = reportHref(r);
     el.shWa.href = 'https://wa.me/?text=' + encodeURIComponent(r.title + ' (CBSE Class ' + resClass(r) + ')\n' + link);
     el.shNative.hidden = !navigator.share;
@@ -892,6 +922,7 @@
   function cleanUrl() {
     const u = new URL(location.href);
     u.searchParams.delete('file'); u.searchParams.delete('page');
+    if (/^#page=\d+/i.test(u.hash)) u.hash = '';
     history.replaceState(null, '', u.pathname + (u.search || '') + u.hash);
   }
   function pageChanged(n) {
@@ -907,8 +938,16 @@
     if (!id) { if (Viewer.isOpen()) Viewer.close(); return; }
     const r = state.byId.get(id);
     if (!r) { toast('That file could not be found'); cleanUrl(); return; }
-    if (initial && !history.state) history.replaceState({ reader: false }, '', location.href);
-    Viewer.open(r, parseInt(p.get('page'), 10) || 0);
+    const hm = /^#page=(\d+)/i.exec(location.hash || '');
+    const startPage = parseInt(p.get('page'), 10) || (hm ? parseInt(hm[1], 10) : 0);
+    if (hm) {
+      const u = new URL(location.href); u.hash = '';
+      if (startPage > 1) u.searchParams.set('page', startPage);
+      history.replaceState(initial && !history.state ? { reader: false } : history.state, '', u.pathname + (u.search || ''));
+    } else if (initial && !history.state) {
+      history.replaceState({ reader: false }, '', location.href);
+    }
+    Viewer.open(r, startPage);
     if (p.get('exam') === '1') {   // ?file=ID&exam=1 opens the paper with the timer dialog
       const u = new URL(location.href); u.searchParams.delete('exam');
       history.replaceState(history.state, '', u);
@@ -969,9 +1008,26 @@
     // Landing pages carry their starting filters in a JSON data block (an inline script would break the CSP)
     let seo = {};
     try { const el = document.getElementById('seo-preset'); if (el) seo = JSON.parse(el.textContent) || {}; } catch (e) { /* ignore */ }
-    const pre = Object.assign({}, seo);
-    ['subject', 'type', 'year'].forEach((k) => { if (p.get(k)) pre[k] = p.get(k); });
     const norm = (x) => String(x).toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const pre = Object.assign({}, seo);
+    // Fallback for old/unbuilt clean URLs (e.g. /physics/2023/ from Google) served via root index.html without #seo-preset
+    if (!pre.subject && !pre.type && !pre.year) {
+      const segs = location.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+      for (const seg of segs) {
+        const ns = norm(decodeURIComponent(seg));
+        if (!ns) continue;
+        if (!pre.year && /^20\d{2}$/.test(ns)) { pre.year = ns; continue; }
+        if (!pre.subject) {
+          const hit = [...state.subjects.values()].find((x) => norm(x.id) === ns || norm(x.name) === ns);
+          if (hit) { pre.subject = hit.id; continue; }
+        }
+        if (!pre.type) {
+          const hit = state.types.find((t) => norm(t) === ns);
+          if (hit) { pre.type = hit; continue; }
+        }
+      }
+    }
+    ['subject', 'type', 'year'].forEach((k) => { if (p.get(k)) pre[k] = p.get(k); });
     const list = (v) => String(v).split(',').map((x) => x.trim()).filter(Boolean);
     if (pre.subject) {
       state.subject = list(pre.subject).map((v) => [...state.subjects.values()].find((x) => x.id === v || norm(x.name) === norm(v) || norm(x.id) === norm(v))).filter(Boolean).map((x) => x.id);
@@ -998,7 +1054,12 @@
     el.q.value = ''; renderChips(); renderGrid(); syncFiltersUrl();
   }
 
-  el.q.addEventListener('input', () => setQuery(el.q.value));
+  let qTimer = 0;
+  el.q.addEventListener('input', () => {
+    el.clear.hidden = !el.q.value;
+    clearTimeout(qTimer);
+    qTimer = setTimeout(() => setQuery(el.q.value), 120);
+  });
   el.form.addEventListener('submit', (e) => { e.preventDefault(); $('#library').scrollIntoView({ behavior: 'smooth' }); });
   el.clear.addEventListener('click', () => setQuery('', true));
   el.quick.addEventListener('click', (e) => { const b = e.target.closest('[data-q]'); if (b) setQuery(b.dataset.q, true); });
@@ -1061,7 +1122,7 @@
         if (e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) return; // let the browser open a new tab
         e.preventDefault(); openReader(r); break;
       case 'exam': e.preventDefault(); openReader(r, 0, true); break;
-      case 'download': download(r); break;           // native download proceeds
+      case 'download': e.preventDefault(); download(r); break;
       case 'save': toggleSave(r.id); break;
       case 'share': share(r); break;
       case 'reset': resetAll(); break;
@@ -1095,13 +1156,17 @@
   });
 
   // Pointer glow
-  let px = 0, py = 0, raf = 0;
+  let px = 0, py = 0, pTarget = null, raf = 0;
   document.addEventListener('pointermove', (e) => {
-    if (e.pointerType === 'touch') return;
-    px = e.clientX; py = e.clientY;
-    const c = e.target.closest && e.target.closest('.gh');
-    if (c) { const r = c.getBoundingClientRect(); c.style.setProperty('--mx', e.clientX - r.left + 'px'); c.style.setProperty('--my', e.clientY - r.top + 'px'); }
-    if (!raf) raf = requestAnimationFrame(() => { raf = 0; el.spot.style.transform = `translate(${px}px, ${py}px)`; el.spot.classList.add('on'); });
+    if (e.pointerType === 'touch' || Viewer.isOpen()) return;
+    px = e.clientX; py = e.clientY; pTarget = e.target;
+    if (!raf) raf = requestAnimationFrame(() => {
+      raf = 0;
+      const c = pTarget && pTarget.closest && pTarget.closest('.gh');
+      if (c) { const r = c.getBoundingClientRect(); c.style.setProperty('--mx', (px - r.left) + 'px'); c.style.setProperty('--my', (py - r.top) + 'px'); }
+      el.spot.style.transform = `translate(${px}px, ${py}px)`;
+      el.spot.classList.add('on');
+    });
   }, { passive: true });
   document.addEventListener('pointerleave', () => el.spot.classList.remove('on'));
 
@@ -1636,6 +1701,18 @@
     queue();
   }
 
+  /* ---------- Student Hub announcement banner ---------- */
+  const hubBanner = document.getElementById('hubBanner');
+  let hubSeen = false;
+  try { hubSeen = !!localStorage.getItem('icse:hubBannerDismissed'); } catch { /* storage blocked: show the banner, never stop the page */ }
+  if (hubBanner && !hubSeen) {
+    hubBanner.hidden = false;
+    document.getElementById('hubBannerClose')?.addEventListener('click', () => {
+      hubBanner.hidden = true;
+      try { localStorage.setItem('icse:hubBannerDismissed', '1'); } catch {}
+    });
+  }
+  
   /* ---------- init ---------- */
   (async function init() {
     $('#backLink').href = CFG.portfolioUrl;

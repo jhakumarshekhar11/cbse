@@ -24,8 +24,9 @@ Read every PDF in the browser, run a timed exam on any paper, and manage it all 
 9. [Data reference](#data-reference)
 10. [Search and Google](#search-and-google)
 11. [Accounts and sync](#accounts-and-sync)
-12. [Running locally](#running-locally)
-13. [Troubleshooting](#troubleshooting)
+12. [Student Hub: leaderboards and duels](#student-hub-leaderboards-and-duels)
+13. [Running locally](#running-locally)
+14. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -232,10 +233,20 @@ The top bar has **Undo last change** (reverts the latest `[admin]` commit as a n
 
 ### Good to know
 
+- **Tabs have addresses** (`/admin/#library`). Back, refresh and bookmarks work, and signing in again returns you to the tab you were on. A dot on a tab means it holds changes that are not saved yet.
+- **When is it live?** After every save, a chip in the header shows **Deploying…** and turns to **Live on the site ✓** once the public site serves your change. After 8 minutes without it, the chip says so; check the deployment in Cloudflare Pages.
+- **Idle sign-out** always warns for 30 seconds first ("Still there?") with a button to stay signed in, whether or not anything is unsaved.
+- **Messages.** Confirmations disappear after a few seconds; problems stay about 9 seconds. Tap any message to dismiss it.
+- **Forms point at the problem.** In the upload and edit forms the fields that block saving are outlined, and Publish jumps to the first one. Warnings in the "Publish with warnings?" box have a **Fix** button. Fields guessed from the file name are marked "from file name" until you edit them. Choosing several PDFs while a single form is half filled asks before switching to bulk upload, and **Suggest from PDF** and **Read from the PDF** ask before replacing a description or exam settings you set yourself.
+- **Delete** explains that shared links break and that the paper leaves students' saved lists, and offers **Move to drafts** as the safer choice.
 - **Drafts** are hidden from the public list, but the PDF is still reachable by its direct address. Never put anything private in a draft.
 - **Replacing a PDF** saves it under a new name (`-v2`, `-v3`) so old caches never serve the wrong file, and deletes the old one.
 - **Branch:** the admin commits to the branch in `admin-config.js` (`website`). If it ever commits to `main`, that file has the wrong `branch`.
 - **Large files:** the limit is `maxPdfMB` (25 MB). GitHub itself stops at 100 MB.
+- **Two people (or two tabs) editing.** Subjects and types, tiers and the Upload list are checked against the newest copy on GitHub when you save. If someone changed them since you opened the tab, the save is refused with a message instead of overwriting their work: reload and redo the change.
+- **Link names and file names.** A new resource cannot take a link name whose PDF path is already in use, including the `-v2` names that replacing a PDF creates, so it can never overwrite another paper's file.
+- **Renaming a type that has a timer.** Timed exams, the no-marking-scheme rule and automatic titles are tied to the type names in `config.js` (`exam.types`, `exam.noSchemeTypes`, Sample and Previous Year Papers). Renaming or removing one asks for confirmation, because papers of that type lose their timer until `config.js` is updated to match.
+- **Bulk edit** clears a paper's timer settings if you move it to a type that has no timer, and its marking scheme page if the new type has no marking scheme.
 
 ---
 
@@ -441,7 +452,7 @@ After the first deploy, submit `https://icse.shekharjha.tech/sitemap.xml` in Goo
 
 ## Accounts and sync
 
-Accounts are **optional**. Without one the site works exactly as before. A student who signs up or logs in (email and password, or Google) gets these saved to their account and shared across their devices:
+Reading is open to everyone, but **downloading needs an account**. A guest who presses Download (on a card, in the reader or on a paper's own page) sees a sign-in card listing what an account gives (downloads, timed exams, history, synced bookmarks and progress); after signing in or signing up, the download starts by itself. On a deployment with no Firebase keys there are no accounts, so downloads stay open. A student who signs up or logs in (email and password, or Google) gets these saved to their account and shared across their devices:
 
 | Saved | Details |
 | --- | --- |
@@ -515,6 +526,84 @@ Guests on the home page see Google's "Continue as <name>" prompt. It is off unti
 
 Only Google's small script loads for guests. The Firebase bundle loads when the student taps their account. `firebase-lite.js` was rebuilt so it also exports `signInWithCredential` (see `scripts/firebase-entry.js`).
 
+## Student Hub: leaderboards and duels
+
+`/acc/` is the Student Hub. Guests see a sign-in prompt; **leaderboards and duels need a verified account** (email confirmed, or Google). Three tabs: **Account** (profile, public nickname, totals, recent exams, saved papers), **Leaderboard** and **Duels**.
+
+### Nickname
+
+Boards and duels show a public **nickname** (3 to 20 letters, numbers, `_` or `-`), never the real name or email. A student without one is not listed.
+
+### Study XP and the boards
+
+| Part | Value |
+| --- | --- |
+| XP | 50 per timed exam, 30 per duel win, 15 per duel played, and on the **All-Time** board 10 per streak day. |
+| Boards | **Daily** (`d-YYYY-MM-DD`), **Weekly** (`w-YYYY-Www`), **Monthly** (`m-YYYY-MM`) and **All-Time** (`global`). Periods use the student's own calendar. |
+| Columns | XP, Exams, Duel Wins, Streak. A streak is consecutive days with an exam, ending today or yesterday. |
+
+How it works:
+
+- **Computed in the browser** from the student's exam history and duels, then written to the board document by the student's own account. After a finished exam or duel the board syncs by itself; **Sync** forces it. Boards are cached for 5 minutes.
+- **Lifetime totals.** History keeps the last 200 exams and 50 duels, so the all-time numbers come from lifetime totals saved in the account (`prefs.life`) and keep growing past those limits. They sync between devices; whichever device has counted more wins.
+- **Never goes down.** The sync reads the board first and only raises an entry, so an older or second device cannot lower a score.
+- **Speed limits (enforced by `firestore.rules`).** A first write is at most 2000 XP, 40 exams and 20 wins. After that an entry can rise by at most 150 XP, 3 exams and 2 wins per write, at least 60 seconds apart, so a large history catches up over a few minutes.
+- **Size.** One board is one document. The All-Time board holds about 950 students per document and overflows into `global-2`, `global-3` and `global-4` (about 3,800 in all). The app and the admin read all of them. Daily, weekly and monthly boards stay small.
+
+### Using the hub
+
+- **Tabs have addresses** (`/acc/#leaderboard`, `/acc/#duels`), work with the arrow keys, and a refresh keeps you on the same tab.
+- **Where you stand.** A line above the board says "Your rank: #4 of 120", also when you are below the top 100 (your row is added under the list) or not on the board yet.
+- **Boards are labelled with dates** ("Today, 20 Dec", "This week, from Monday 15 Dec") instead of internal ids. If a board cannot load there is a **Try again** button.
+- **Unverified email.** A banner on the hub says so, with a button to the account settings.
+- **Invited by a link.** Someone who opens a duel link while signed out sees which duel they were invited to. After signing in the duel opens, and the `?duel=` part of the address is replaced by `#duels`, so a refresh does not keep reopening it.
+- **Join by code or link.** The box accepts a 6 to 10 character code or a whole pasted link.
+
+### Paper duels
+
+1. **Create.** On the Duels tab, pick a finished timed exam **that has a score** (set scores in History; an attempt without one shows a disabled Duel button and says why). A line under the list shows the score and time your opponent has to beat. Both come from that record and cannot be typed in, and you play under the nickname from the Account tab, which a duel never changes. Choose **Stranger Lobby** (public, up to 80 open challenges, listed for 7 days) or private (share the 6-character code or link).
+2. **Accept and lock.** An opponent opens the duel and presses **Accept & Lock**. It is theirs for **4 hours**; after that anyone can take it. **Release lock** puts a public duel back in the lobby.
+3. **Play.** The opponent takes a **timed exam on the same paper, started after accepting** (older attempts are not accepted), then presses **Submit My Score**. Their time used is saved too.
+4. **Result.** Higher score wins. On equal scores the one who used less time wins; if no time was recorded, the challenger wins. Only the two players get XP, dated by when the duel was accepted. The challenger's hub checks unfinished duels when it opens, or on **Refresh**.
+5. Your recent duels say whether you won or lost, and a locked duel shows how long your lock has left. A time that was never recorded is shown as "not recorded".
+6. A creator can delete a duel until it is done. A duel that was deleted disappears from the other student's list.
+
+Signing out clears the open duel, lists and cached boards from the page.
+
+### Admin: Arena tab
+
+Press **Sign in with Google** on the tab (rules allow any verified account to read the boards, so use your own). It shows how many students are ranked, active today, open lobby entries and recent duels; the leaderboards by period with a filter (rank stays the true rank while filtering); the open lobby with **Remove** and **Prune stale**; and recent duels, with a code box to inspect one. A failed removal says so. If the Arena cannot load, a message stays on the tab with **Try again** (a pop-up used to vanish). Why a separate sign-in: this tab reads Firebase, which has its own Google sign-in, apart from your GitHub token.
+
+**Moderation.** Each leaderboard row has **Remove** (deletes that student's entry from the board on screen, including every all-time shard) and **Copy ID**. Two small lists in `firestore.rules` make these work:
+
+- `isAdmin()` holds your own verified Google email (replace `REPLACE_WITH_YOUR_GOOGLE_EMAIL`). Until you do, Remove is refused and the tab says so.
+- `bannedUids()` is empty. A removed student returns on their next sync, so to keep someone off for good, paste their ID (from **Copy ID**) into that list and publish the rules. A banned account can no longer read or write leaderboards, the lobby or duels.
+
+### Firestore documents and rules
+
+`firestore.rules` is the single file to publish. Everything else is denied.
+
+| Document | Who | What |
+| --- | --- | --- |
+| `users/{uid}` | That student only | `saved`, `history` (300), `progress` (100), `duels` (50), `prefs` (10 keys). |
+| `leaderboards/{boardId}` | Verified students read; each writes only their own entry. Your admin account (`isAdmin()`) can also delete one entry. Accounts in `bannedUids()` are shut out. | One map per board, keyed by uid: `n`, `xp`, `ex`, `dw`, `st`, `at`. `at` must be within 10 minutes of the server clock. |
+| `stats/duel-lobby` | Verified students | Open public duels. One add per write (an item you own, or a released or expired one that matches the real duel); anyone verified can remove entries. |
+| `duels/{code}` | Verified students | `open`, then `claimed` (4 h lock, time checked against the server), then `done` (only by the opponent who holds the lock). |
+| `stats/downloads`, `stats/activity`, `stats/poll`, `stats/live` | Anyone | Counters that go up by 1 per write, the poll, and live viewers. |
+| `requests/{id}` | Anyone writes, never edits | Missing-paper requests, with a believable timestamp. |
+
+**Limits of the design.** There is no server, so a student's own scores are self-reported: someone who edits their exam scores, or calls the database directly, can climb as fast as the speed limits above allow. Counters, and removing lobby entries, are open to anyone with the public key. Stopping that needs server-side code (for example Cloud Functions) to check scores and manage the lobby.
+
+### Privacy and the legal pages
+
+`privpol/` and `tos/` describe what the Student Hub stores and shows (nickname, XP, exam count, duel wins, streak, duel scores and times, visible to other signed-in students), the open counters and live-viewer list, the fact that **missing-paper requests are publicly readable**, and the leaderboard and duel conduct rules. They were last updated on 20 December 2026. **Update both pages and their date whenever you add a feature that stores something new.**
+
+`assets/js/firebase-config.js` is a public file. The admin e-mail hashes in it are one-way, but never write the plain address in a comment next to them (an earlier version did; the comments are removed, though the addresses remain in the Git history).
+
+**Unknown addresses.** Cloudflare Pages has no `404.html` here on purpose: the library page builds paths such as `/physics/question-banks/2027/` for every filter combination, and only the busier combinations have a generated page, so the rest rely on the fallback to the library page. The side effect is that a mistyped address opens the library instead of a "not found" page.
+
+---
+
 ## Running locally
 
 PDF.js needs a web server, not `file://`.
@@ -535,7 +624,7 @@ node scripts/check-links.js      # every PDF path in resources.json exists, no d
 | Problem | Fix |
 | --- | --- |
 | The admin commits to `main` | Set `branch: "website"` in `assets/js/admin-config.js`. |
-| A change is not showing | Assets are cached for 5 minutes. Hard refresh, or wait. |
+| A change is not showing | JavaScript and CSS are cached for an hour (`_headers`). Hard refresh, or wait. |
 | WhatsApp shows no share image | Check `/assets/og.jpg` opens in a browser, then refresh the preview with the Facebook Sharing Debugger. |
 | "Timed exam" start dialog says it could not check for a marking scheme | The PDF loaded slowly or failed. Set `msFrom` on the paper by hand. |
 | Wrong time or marks in an exam | Set `minutes` and `marks` on the paper (admin Edit sheet), or fix the subject defaults. |
@@ -546,6 +635,12 @@ node scripts/check-links.js      # every PDF path in resources.json exists, no d
 | Menu says "Sync is paused" | Create the Firestore database and publish `firestore.rules` (the newest version). Press F12, Console, for the exact reason. Data stays on the device meanwhile. |
 | Email account says "Waiting for email verification" | The student opens the link in the email (check spam), then returns to the site. **Resend email** sends it again. |
 | Google sign-in popup does not appear | Allow popups for the site. The site falls back to a redirect on browsers that block them. |
+| Leaderboard says sync failed | The newest `firestore.rules` is not published, or the device clock is more than 10 minutes wrong. Press F12, Console, for the reason. |
+| A duel cannot be submitted | The exam must be on the same paper, **started after accepting**, and have a score (add it in History). The lock lasts 4 hours. |
+| Arena: "Firebase refused" when removing an entry | Your Google email is not in `isAdmin()` in `firestore.rules`, or the new rules are not published. |
+| Header shows "Not live yet" | The site still serves the old list 8 minutes after your save. Open the deployment in Cloudflare Pages and check the build. |
+| Admin says "changed somewhere else" | Another tab or person saved subjects, types or tiers first. Reload the page and redo the change. |
+| The library page is blank | Almost always blocked cookies or storage in a private or in-app browser. The page now still loads; if it does not, press F12, Console. |
 | A PDF will not load | Check the `file` path in `resources.json` and that the file is in `pdfs/` on the `website` branch. |
 
 ---
