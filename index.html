@@ -27,9 +27,7 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Instrument+Sans:wght@400..700&display=swap">
-  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Instrument+Sans:wght@400..700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-  <noscript><link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Instrument+Sans:wght@400..700&display=swap" rel="stylesheet"></noscript>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Instrument+Sans:wght@400..700&display=swap" rel="stylesheet">
   <link rel="preload" href="/data/resources.json" as="fetch" crossorigin>
   <link rel="stylesheet" href="/assets/css/style.css">
 </head>
@@ -106,9 +104,6 @@
           <button type="button" data-cls="12" aria-pressed="false">Class 12</button>
         </div>
         <a class="pill nav-about" href="/about/">About</a>
-        <a class="pill" href="/acc/" title="Account, Leaderboards and Paper Duels">
-          <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6M18 9h1.5a2.5 2.5 0 0 0 0-5H18M4 22h16M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg><span class="lbl">Arena</span>
-        </a>
       <button class="ib theme-btn" id="themeBtn" type="button" aria-label="Switch to light mode" title="Switch to light mode"><svg class="ic i-sun"><use href="#i-sun"/></svg><svg class="ic i-moon"><use href="#i-moon"/></svg><span class="nav-lbl">Theme</span></button>
       <button class="pill" id="savedBtn" type="button" aria-pressed="false" aria-label="Saved resources" title="Show only saved resources">
         <svg class="ic"><use href="#i-bookmark"/></svg><span class="lbl">Saved</span> <span class="n" id="savedCount">0</span>
@@ -154,17 +149,10 @@
       <p class="auto-note" id="autoNote" hidden></p>
     </section>
 
-    <section class="block exams" id="exams" aria-labelledby="hExams" hidden>
-      <div class="exam-card glass">
-        <div class="exam-main">
-          <svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg>
-          <div>
-            <p class="exam-title" id="hExams"></p>
-            <p class="exam-next" id="examNext"></p>
-          </div>
-          <div class="exam-days" id="examDays" aria-hidden="true"></div>
-        </div>
-      </div>
+    <section class="block exams" id="exams" aria-label="CBSE Class 10 and 12 Board Exams 2027 timetable" hidden>
+      <div class="exam-stack" id="examStack" role="region" aria-label="Upcoming exam countdown cards" tabindex="0"></div>
+      <div class="exam-sub-panel glass" id="examSubPanel" hidden></div>
+      <p class="exam-meta-note" id="examMetaNote" hidden></p>
     </section>
 
     <section class="block" id="continue" aria-labelledby="hCont" hidden>
@@ -206,12 +194,17 @@
           <button type="button" class="pill tb-btn" id="filterBtn" aria-expanded="false" aria-controls="filters">
             <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg><span>Filters</span><i class="fcount" id="filterCount" hidden></i><svg class="ic chev" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-down"/></svg>
           </button>
-          <span class="sort-label" id="sortLabel">Sort by</span>
-          <div class="seg glass" role="group" aria-labelledby="sortLabel" id="sortSeg">
-            <button type="button" data-sort="year" aria-pressed="true">Latest</button>
-            <button type="button" data-sort="old" aria-pressed="false">Oldest added</button>
-            <button type="button" data-sort="tier" aria-pressed="false">Tier Rank</button>
-          </div>
+          <label class="sort-label" id="sortLabel" for="sortSelect">Sort by</label>
+          <select class="pill glass sort-select" id="sortSelect" aria-labelledby="sortLabel">
+            <option value="recent">Recently added</option>
+            <option value="soonest">Soonest exam</option>
+            <option value="mine">My subjects first</option>
+            <option value="downloads">Most downloaded</option>
+            <option value="exams">Most practised</option>
+            <option value="tier">Tier Rank</option>
+            <option value="unattempted" hidden>Unattempted first</option>
+            <option value="old">Oldest added</option>
+          </select>
           <div class="seg glass view-seg" role="group" aria-label="View layout" id="viewSeg">
             <button type="button" data-view="grid" aria-pressed="true" aria-label="Grid view" title="Grid view"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button>
             <button type="button" data-view="list" aria-pressed="false" aria-label="Compact list view" title="Compact list view"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
@@ -349,5 +342,6 @@
 <script defer src="/assets/js/app.js"></script>
 <script defer src="/assets/js/compare.js"></script>
 <script defer src="/assets/js/account.js"></script>
+<script defer src="/assets/js/banner.js"></script>
 </body>
 </html>

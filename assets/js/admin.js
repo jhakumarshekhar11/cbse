@@ -27,7 +27,7 @@
 
   const state = {
     user: null, data: { subjects: [], types: [], resources: [] }, live: {}, opens: {}, exams: {}, watching: {}, headMsg: '',
-    sort: { key: 'updated', dir: -1 }, filters: { q: '', cls: 'active', subject: '', type: '', year: '', status: '' },
+    sort: { key: 'updated', dir: -1 }, filters: { q: '', cls: 'active', subject: '', type: '', year: '', status: '', quick: '' },
     adminClass: (() => { try { const c = localStorage.getItem('cbse:admin:class'); return c === '12' ? '12' : '10'; } catch { return '10'; } })(),
     selected: new Set(), tab: 'upload', uploadMode: 'single', last: Date.now(), tax: null, tiers: null, editor: null, urls: []
   };
@@ -60,6 +60,7 @@
     renderLibrary();
     if (state.tax) renderTax();
     if (state.tab === 'upload') mountUpload(state.uploadMode);
+    if (state.tab === 'coverage' || state.tab === 'config') window.dispatchEvent(new CustomEvent('adm:tab', { detail: state.tab }));
     toast(`Admin switched to Class ${c}`);
   }
   // Timed exam helpers. The reading logic is shared with the public site (exam.js exposes it as ExamCore).
@@ -90,6 +91,10 @@
   }
 
   const modals = [];
+  function syncModalLock() {
+    if (modals.length) document.documentElement.classList.add('no-scroll');
+    else if (!(window.Viewer && Viewer.isOpen && Viewer.isOpen())) document.documentElement.classList.remove('no-scroll');
+  }
   function modal(html, { cls = '', closable = true, scroll = false, guardClose = null } = {}) {
     const dlg = document.createElement('div');
     dlg.className = 'dlg' + (scroll ? ' scroll' : ''); dlg.setAttribute('role', 'dialog'); dlg.setAttribute('aria-modal', 'true');
@@ -99,6 +104,7 @@
     m.close = () => {
       const i = modals.indexOf(m); if (i < 0) return;
       modals.splice(i, 1); dlg.remove();
+      syncModalLock();
       if (m.onClose) m.onClose();
       if (m.prev && m.prev.focus && document.contains(m.prev)) m.prev.focus({ preventScroll: true });
     };
@@ -107,10 +113,11 @@
     // for itself whether, and when, to call the proceed function it's given.
     m.requestClose = guardClose ? () => guardClose(m.close) : m.close;
     m.prev = document.activeElement;
-    if (closable) dlg.addEventListener('mousedown', (e) => { if (e.target === dlg) m.requestClose(); });
+    if (closable) dlg.addEventListener('click', (e) => { if (e.target === dlg) m.requestClose(); });
     modals.push(m);
+    syncModalLock();
     const f = dlg.querySelector('[autofocus],input,select,textarea,button,a[href]');
-    if (f) f.focus({ preventScroll: true });
+    if (f && !(matchMedia && matchMedia('(pointer: coarse)').matches && /^(input|textarea|select)$/i.test(f.tagName))) f.focus({ preventScroll: true });
     return m;
   }
   document.addEventListener('keydown', (e) => {
@@ -157,6 +164,7 @@
   // anything that would otherwise throw that work away without asking (signing out, idle timeout).
   function hasUnsavedWork() {
     return !!((state.tax && state.tax.dirty) || (state.tiers && state.tiers.dirty) || (state.xd && state.xd.dirty) ||
+      (window.ADM_TOOLS && window.ADM_TOOLS.isDirty && window.ADM_TOOLS.isDirty()) ||
       (state.editor && state.editor.isDirty && state.editor.isDirty()) ||
       modals.some((m) => m.editor && m.editor.isDirty && m.editor.isDirty()));
   }
@@ -217,10 +225,38 @@
     loadCounts(); refreshHead();
   }
 
+  let examDates = new Map(), examsRaw = null, examsLoaded = false;
+  function indexExamDates(d) {
+    examsRaw = d || null;
+    const tz = (d && d.timezone) || '+05:30', nowMs = Date.now(), m = new Map();
+    (d && Array.isArray(d.papers) ? d.papers : []).forEach((p) => {
+      if (!p || !p.date || !Array.isArray(p.siteSubjects)) return;
+      const startMs = Date.parse(`${p.date}T${p.time || '10:15'}:00${tz}`);
+      if (isNaN(startMs)) return;
+      const rank = startMs > nowMs ? startMs : 9e15 + startMs;
+      p.siteSubjects.forEach((sid) => {
+        const prev = m.get(sid);
+        if (prev === undefined || rank < prev) m.set(sid, rank);
+      });
+    });
+    examDates = m;
+  }
+  async function loadExamDates(force = false) {
+    if (examsLoaded && !force) return;
+    examsLoaded = true;
+    try {
+      const r = await fetch('/data/exams.json?t=' + Date.now(), { cache: 'no-store' });
+      if (!r.ok) return;
+      indexExamDates(await r.json());
+      if (state.sort.key === 'soonest') renderLibrary();
+    } catch { /* offline or missing exams.json */ }
+  }
+
   /* ---------- data ---------- */
   async function reload() {
     const { data } = await GH.readJson();
     state.data = data; if (CFG.applyTiers) CFG.applyTiers(data);
+    loadExamDates();
     renderAll();
   }
   async function loadCounts(force = false) {
@@ -875,11 +911,12 @@
     return {
       destroy() { if (st.url) URL.revokeObjectURL(st.url); host.removeEventListener('input', onInput); host.removeEventListener('change', onInput); host.innerHTML = ''; },
       reset() { /* fresh editor is mounted instead */ },
-      // Fill subject and year from something like a student's request. Matches the subject by name or id.
+      // Fill subject, type and year from something like a student's request or the Coverage Matrix.
       prefill(o) {
         const want = String(o.subject || '').trim().toLowerCase();
         const s = want && state.data.subjects.find((x) => x.id === want || x.name.toLowerCase() === want || x.name.toLowerCase().includes(want) || want.includes(x.name.toLowerCase()));
         if (s) f.subject.value = s.id;
+        if (o.type && state.data.types.includes(o.type)) f.type.value = o.type;
         const y = parseInt(o.year, 10); if (y >= 1990 && y <= 2100) f.year.value = y;
         touched = true; render(); (f.title).focus({ preventScroll: true });
       },
@@ -1563,6 +1600,17 @@
   }
 
   /* ---------- library ---------- */
+  function quickMatch(r, q) {
+    if (q === 'no-timer') return isPaperType(r.type) && !(r.minutes > 0 && r.marks > 0);
+    if (q === 'no-ms') return isPaperType(r.type) && !noSchemeType(r.type) && !Number.isInteger(r.msFrom);
+    if (q === 'no-code') { const s = subj(r.subject); return !s || (!s.code && !s.altCode); }
+    if (q === 'no-desc') return !String(r.description || '').trim();
+    if (q === 'low-tags') return !Array.isArray(r.tags) || r.tags.length < 3;
+    if (q === 'large-pdf') return (Number(r.size_kb) || 0) >= 8192;
+    if (q === 'zero-opens') return !r.draft && openTotal(r) === 0;
+    if (q === 'draft') return !!r.draft;
+    return true;
+  }
   function filtered() {
     const f = state.filters, tokens = f.q.toLowerCase().split(/\s+/).filter(Boolean);
     const sub = (r) => (subj(r.subject) || {}).name || '';
@@ -1575,14 +1623,27 @@
       if (f.status === 'draft' && !r.draft) return false;
       if (f.status === 'live' && r.draft) return false;
       if (f.status === 'timer' && !isPaperType(r.type)) return false;
+      if (f.quick && !quickMatch(r, f.quick)) return false;
       const hay = [r.title, r.id, sub(r), r.type, r.year, (r.tags || []).join(' ')].join(' ').toLowerCase();
       return tokens.every((t) => hay.includes(t));
     });
     const { key, dir } = state.sort;
-    if (key === 'upload' || key === 'site') {
+    if (key === 'upload' || key === 'site' || key === 'recent' || key === 'soonest') {
       // Upload order = position in resources.json (new uploads are appended, so this is the true sequence).
       // Site order = subjects in the order set in config.js, then newest upload first, as on the public page.
+      // Recently added = r.added descending (flat list), breaking ties by newest upload position.
+      // Soonest exam = upcoming board exam date from data/exams.json first, then past, then unmapped.
       const pos = new Map(state.data.resources.map((r, i) => [r.id, i]));
+      if (key === 'recent') {
+        const ts = (r) => Date.parse(r.added || '') || 0;
+        list.sort((a, b) => (ts(a) - ts(b) || pos.get(a.id) - pos.get(b.id)) * dir);
+        return list;
+      }
+      if (key === 'soonest') {
+        const ex = (r) => (examDates.has(r.subject) ? examDates.get(r.subject) : Infinity);
+        list.sort((a, b) => (ex(a) - ex(b)) * dir || (Number(b.year) || 0) - (Number(a.year) || 0) || a.title.localeCompare(b.title));
+        return list;
+      }
       const order = CFG.subjectOrder || [];
       const rank = (r) => { const i = order.indexOf(r.subject); return i < 0 ? order.length : i; };
       list.sort(key === 'upload'
@@ -1621,8 +1682,18 @@
   }
 
   const PAGE = 60;
-  const filtersOn = () => { const f = state.filters; return !!(f.q || f.subject || f.type || f.year || f.status || (f.cls && f.cls !== 'active')); };
-  function clearFilters() { state.filters.q = ''; state.filters.cls = 'active'; state.filters.subject = state.filters.type = state.filters.year = state.filters.status = ''; $('#lq').value = ''; if ($('#fClass')) $('#fClass').value = 'active'; renderFilters(); renderLibrary(); }
+  const filtersOn = () => { const f = state.filters; return !!(f.q || f.subject || f.type || f.year || f.status || f.quick || (f.cls && f.cls !== 'active')); };
+  function clearFilters() { state.filters.q = state.filters.subject = state.filters.type = state.filters.year = state.filters.status = state.filters.quick = ''; state.filters.cls = 'active'; $('#lq').value = ''; if ($('#fClass')) $('#fClass').value = 'active'; renderFilters(); renderLibrary(); }
+  function renderQuickChips() {
+    const box = $('#libChips'); if (!box) return;
+    const R = state.data.resources;
+    ['no-timer', 'no-ms', 'no-code', 'no-desc', 'low-tags', 'large-pdf', 'zero-opens', 'draft'].forEach((k) => {
+      const btn = box.querySelector(`[data-quick="${k}"]`), n = box.querySelector(`[data-qn="${k}"]`);
+      if (n) n.textContent = R.filter((r) => quickMatch(r, k)).length;
+      const on = k === 'draft' ? state.filters.status === 'draft' : state.filters.quick === k;
+      if (btn) btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
   function renderLibrary() {
     const list = filtered();
     // show the first rows only, so a long list stays quick to scroll; a filter or sort change starts over
@@ -1631,7 +1702,15 @@
     const shown = list.slice(0, state.libLimit || PAGE);
     $('#fClear').hidden = !filtersOn();
     $('#libCount').textContent = state.data.resources.length;
-    $$('.th').forEach((b) => b.classList.toggle('on', b.dataset.sort === state.sort.key));
+    renderQuickChips();
+    $$('.th').forEach((b) => {
+      const on = b.dataset.sort === state.sort.key;
+      b.classList.toggle('on', on);
+      if (on) b.setAttribute('data-dir', state.sort.dir < 0 ? 'desc' : 'asc');
+      else b.removeAttribute('data-dir');
+      const th = b.closest('th');
+      if (th) th.setAttribute('aria-sort', on ? (state.sort.dir < 0 ? 'descending' : 'ascending') : 'none');
+    });
     const rows = shown.map((r) => {
       const s = subj(r.subject), sel = state.selected.has(r.id);
       const isNew = r.added && (Date.now() - new Date(r.added + 'T00:00:00')) / 864e5 <= CFG.newDays;
@@ -1666,7 +1745,10 @@
     const lw = $('#stLiveWrap'); if (lw) lw.classList.toggle('on', totLive > 0);
     $('#libHint').textContent = list.length ? `${plural(list.length, 'resource')} match. Totals above reflect the current filter (starting counts plus live Firestore counts). Timer badge: the exam button is on; \u201cauto\u201d means time, marks and marking scheme are read from the PDF when a student starts, and \u201cfixed\u201d means you set them.` : '';
     const n = state.selected.size;
+    const selDrafts = n ? state.data.resources.filter((r) => state.selected.has(r.id) && r.draft).length : 0;
     $('#bulkBar').hidden = !n; $('#bulkN').textContent = n + ' selected';
+    const bp = $('#bulkPublish');
+    if (bp) { bp.hidden = !selDrafts; bp.textContent = `Publish ${plural(selDrafts, 'draft')}`; }
     const all = $('#selAll'); all.checked = list.length > 0 && list.every((r) => state.selected.has(r.id));
     all.indeterminate = !all.checked && list.some((r) => state.selected.has(r.id));
   }
@@ -1704,11 +1786,12 @@
   async function deleteResources(ids) {
     const items = ids.map((id) => state.data.resources.find((r) => r.id === id)).filter(Boolean);
     if (!items.length) return;
+    const totKb = items.reduce((a, r) => a + (Number(r.size_kb) || 0), 0);
     // three ways out: delete for good, hide it safely as a draft, or cancel
     const choice = await new Promise((resolve) => {
       let ans = 'cancel';
       const m = modal(`<h3>${items.length === 1 ? 'Delete this resource?' : `Delete ${items.length} resources?`}</h3><div class="body">
-        <p>${items.slice(0, 5).map((r) => esc(r.title)).join('<br>')}${items.length > 5 ? `<br>and ${items.length - 5} more` : ''}</p>
+        <p>${items.slice(0, 5).map((r) => esc(r.title)).join('<br>')}${items.length > 5 ? `<br>and ${items.length - 5} more` : ''}${totKb ? `<br><span class="dim">Total PDF size: ${esc(fmtSize(totKb))}</span>` : ''}</p>
         <p><b>Deleting removes the PDF for good.</b> Links people have shared stop working, and the paper disappears from students\u2019 saved papers, history and Continue lists.</p>
         <p>If you only want it off the site for now, <b>move it to drafts</b> instead. It stays safe and you can publish it again.</p></div>
         <div class="row-acts"><button class="btn" data-c="cancel" type="button">Cancel</button><button class="btn btn-primary" data-c="draft" type="button">Move to drafts</button><button class="btn danger" data-c="delete" type="button">Delete for good</button></div>`, { cls: 'mid' });
@@ -1736,6 +1819,28 @@
     } catch (e) { showError(e); }
   }
 
+  async function bulkPublish() {
+    const items = [...state.selected].map((id) => state.data.resources.find((r) => r.id === id)).filter((r) => r && r.draft);
+    if (!items.length) { toast('No drafts selected.'); return; }
+    const ids = items.map((r) => r.id);
+    const preview = items.slice(0, 8).map((r) => `<li><b>${esc(r.title)}</b> <span class="dim">(${esc(r.year || '–')})</span></li>`).join('') + (items.length > 8 ? `<li class="dim">…and ${items.length - 8} more</li>` : '');
+    const ok = await confirmDialog({
+      title: `Publish ${plural(items.length, 'draft')}?`,
+      body: `<p>These resources will go live in one commit:</p><ul class="diff-list">${preview}</ul>`,
+      ok: `Publish ${items.length}`
+    });
+    if (!ok) return;
+    try {
+      await withBusy('Publishing drafts', (step) => commitMutation(`Publish ${plural(items.length, 'draft')}`, (data) => {
+        data.resources.forEach((r) => { if (ids.includes(r.id)) { delete r.draft; r.updated = today(); } });
+        return data;
+      }, {}, step));
+      ids.forEach((id) => state.selected.delete(id));
+      renderLibrary();
+      toast(`Published ${plural(items.length, 'draft')}`);
+    } catch (e) { showError(e); }
+  }
+
   function bulkEdit() {
     const ids = [...state.selected]; if (!ids.length) return;
     const sOpts = '<option value="">No change</option>' + state.data.subjects.map((s) => `<option value="${esc(s.id)}">Class ${esc(normClass(s['class']) || '10')} · ${esc(s.name)}</option>`).join('');
@@ -1748,14 +1853,28 @@
         <div class="field"><label>Badge</label><select data-b="tier"><option value="">No change</option>${(CFG.tiers || []).map((t) => `<option value="${esc(t.id)}">Set to ${esc(t.name)}</option>`).join('')}<option value="auto">Automatic (by views)</option></select></div>
         <div class="field"><label>Status</label><select data-b="status"><option value="">No change</option><option value="live">Publish</option><option value="draft">Move to drafts</option></select></div>
       </div>
-      <div class="row-acts"><button class="btn" data-no type="button">Cancel</button><button class="btn btn-primary" data-yes type="button">Apply to ${ids.length}</button></div>`, { cls: 'mid' });
+      <div class="row-acts"><button class="btn" data-no type="button">Cancel</button><button class="btn btn-primary" data-yes type="button">Review &amp; apply to ${ids.length}</button></div>`, { cls: 'mid' });
     m.card.querySelector('[data-no]').onclick = () => m.close();
     m.card.querySelector('[data-yes]').onclick = async () => {
       const g = (k) => m.card.querySelector(`[data-b="${k}"]`).value;
       const p = { subject: g('subject'), type: g('type'), year: g('year') ? parseInt(g('year'), 10) : '', tier: g('tier'), status: g('status') };
       if (p.year && (p.year < 1990 || p.year > 2100)) { toast('Enter a year between 1990 and 2100.'); return; }
       if (!p.subject && !p.type && !p.year && !p.tier && !p.status) { toast('Nothing to change.'); return; }
+      const changes = [];
+      if (p.subject) changes.push(`Subject → <b>${esc((subj(p.subject) || {}).name || p.subject)}</b>`);
+      if (p.type) changes.push(`Type → <b>${esc(p.type)}</b>${!isPaperType(p.type) ? ' <span class="dim">(removes timer &amp; msFrom)</span>' : noSchemeType(p.type) ? ' <span class="dim">(removes msFrom)</span>' : ''}`);
+      if (p.year) changes.push(`Year → <b>${p.year}</b>`);
+      if (p.tier) changes.push(`Badge → <b>${esc(p.tier === 'auto' ? 'Automatic (by views)' : ((CFG.tiers || []).find((t) => t.id === p.tier) || {}).name || p.tier)}</b>`);
+      if (p.status) changes.push(`Status → <b>${p.status === 'draft' ? 'Draft' : 'Live'}</b>`);
+      const items = ids.map((id) => state.data.resources.find((r) => r.id === id)).filter(Boolean);
+      const sample = items.slice(0, 6).map((r) => `<li>${esc(r.title)}</li>`).join('') + (items.length > 6 ? `<li class="dim">…and ${items.length - 6} more</li>` : '');
       m.close();
+      const ok = await confirmDialog({
+        title: `Confirm bulk edit (${plural(items.length, 'resource')})`,
+        body: `<p><b>Changes to commit:</b></p><ul class="diff-list">${changes.map((c) => `<li>${c}</li>`).join('')}</ul><p class="dim" style="margin-top:8px">Affected resources:</p><ul class="diff-list">${sample}</ul>`,
+        ok: `Commit to ${items.length}`
+      });
+      if (!ok) return;
       try {
         await withBusy('Applying changes', (step) => commitMutation(`Bulk edit: ${plural(ids.length, 'resource')}`, (data) => {
           data.resources.forEach((r) => {
@@ -1777,6 +1896,24 @@
 
   // library events
   $('#fClear').addEventListener('click', clearFilters);
+  if ($('#libChips')) $('#libChips').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-quick]'); if (!b) return;
+    const k = b.dataset.quick;
+    if (k === 'draft') { state.filters.status = state.filters.status === 'draft' ? '' : 'draft'; $('#fStatus').value = state.filters.status; }
+    else state.filters.quick = state.filters.quick === k ? '' : k;
+    renderLibrary();
+  });
+  function applyDensity(on) {
+    const w = $('#tblWrap'), b = $('#densityBtn');
+    if (w) w.classList.toggle('compact', on);
+    if (b) { b.setAttribute('aria-pressed', on ? 'true' : 'false'); b.textContent = on ? 'Comfortable view' : 'Compact view'; }
+  }
+  try { applyDensity(localStorage.getItem('icse:adm:compact') === '1'); } catch { /* ignore */ }
+  if ($('#densityBtn')) $('#densityBtn').addEventListener('click', () => {
+    const on = !($('#tblWrap') && $('#tblWrap').classList.contains('compact'));
+    applyDensity(on);
+    try { localStorage.setItem('icse:adm:compact', on ? '1' : '0'); } catch { /* ignore */ }
+  });
   $('#rows').addEventListener('click', (e) => {
     if (e.target.closest('[data-more]')) { state.libLimit = (state.libLimit || PAGE) + PAGE; renderLibrary(); }
     else if (e.target.closest('[data-all]')) { state.libLimit = 1e9; renderLibrary(); }
@@ -1790,7 +1927,7 @@
     const k = b.dataset.sort; state.sort = { key: k, dir: state.sort.key === k ? -state.sort.dir : (k === 'title' || k === 'subject' || k === 'type' ? 1 : -1) };
     renderLibrary();
   });
-  const SORTS = { upload: { key: 'upload', dir: 1 }, site: { key: 'site', dir: 1 }, updated: { key: 'updated', dir: -1 }, title: { key: 'title', dir: 1 }, year: { key: 'year', dir: -1 }, downloads: { key: 'downloads', dir: -1 }, opens: { key: 'opens', dir: -1 }, exams: { key: 'exams', dir: -1 }, watching: { key: 'watching', dir: -1 } };
+  const SORTS = { upload: { key: 'upload', dir: 1 }, site: { key: 'site', dir: 1 }, updated: { key: 'updated', dir: -1 }, recent: { key: 'recent', dir: -1 }, soonest: { key: 'soonest', dir: 1 }, title: { key: 'title', dir: 1 }, year: { key: 'year', dir: -1 }, downloads: { key: 'downloads', dir: -1 }, opens: { key: 'opens', dir: -1 }, exams: { key: 'exams', dir: -1 }, watching: { key: 'watching', dir: -1 } };
   $('#refreshCountsBtn').addEventListener('click', async () => {
     const b = $('#refreshCountsBtn'); b.disabled = true;
     try { await loadCounts(true); toast('Counts refreshed from Firestore'); }
@@ -1808,10 +1945,99 @@
     else if (a.dataset.act === 'delete') deleteResources([r.id]);
   });
   $('#bulkEdit').addEventListener('click', bulkEdit);
+  if ($('#bulkPublish')) $('#bulkPublish').addEventListener('click', bulkPublish);
   $('#bulkDel').addEventListener('click', () => deleteResources([...state.selected]));
   $('#bulkClear').addEventListener('click', () => { state.selected.clear(); renderLibrary(); });
 
   /* ---------- subjects and types ---------- */
+  // WCAG contrast helpers for live subject accent preview chips
+  function hexLum(hex) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+    if (!m) return 0.5;
+    const n = parseInt(m[1], 16), c = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+      const s = v / 255; return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  }
+  function contrastRatio(a, b) {
+    const l1 = hexLum(a), l2 = hexLum(b);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+  function swatchMeta(hex, label) {
+    const d = contrastRatio(hex, '#141414'), l = contrastRatio(hex, '#f5f5f7');
+    const lowD = d < 3, lowL = l < 3;
+    return {
+      text: (label || 'Aa').slice(0, 4).toUpperCase(),
+      low: lowD || lowL,
+      lowD, lowL,
+      title: `Contrast preview · Dark: ${d.toFixed(1)}:1${lowD ? ' (low)' : ''} · Light: ${l.toFixed(1)}:1${lowL ? ' (low)' : ''}`
+    };
+  }
+  function swatchChipHtml(hex, label) {
+    const m = swatchMeta(hex, label);
+    return `<span class="swatch-prev${m.low ? ' low' : ''}${m.lowD ? ' low-d' : ''}${m.lowL ? ' low-l' : ''}" style="--accent:${esc(hex)}" title="${esc(m.title)}" aria-label="${esc(m.title)}"><i class="dot"></i><span class="sp-tx">${esc(m.text)}</span>${m.low ? '<em class="sp-warn" aria-hidden="true">!</em>' : ''}</span>`;
+  }
+  function updateSwatchChip(row, hex, label) {
+    const chip = row && row.querySelector('.swatch-prev'); if (!chip) return;
+    const m = swatchMeta(hex, label);
+    chip.style.setProperty('--accent', hex);
+    chip.className = `swatch-prev${m.low ? ' low' : ''}${m.lowD ? ' low-d' : ''}${m.lowL ? ' low-l' : ''}`;
+    chip.title = m.title; chip.setAttribute('aria-label', m.title);
+    const tx = chip.querySelector('.sp-tx'); if (tx) tx.textContent = m.text;
+    let w = chip.querySelector('.sp-warn');
+    if (m.low && !w) { w = document.createElement('em'); w.className = 'sp-warn'; w.setAttribute('aria-hidden', 'true'); w.textContent = '!'; chip.appendChild(w); }
+    else if (!m.low && w) w.remove();
+  }
+  function enableDragReorder(listSel, getArr, onReorder) {
+    const list = $(listSel); if (!list) return;
+    let fromIdx = -1, overRow = null;
+    const clear = () => {
+      list.querySelectorAll('.dragging,.drop-before,.drop-after').forEach((el) => el.classList.remove('dragging', 'drop-before', 'drop-after'));
+      fromIdx = -1; overRow = null;
+    };
+    list.addEventListener('dragstart', (e) => {
+      const h = e.target.closest('.drag-h');
+      const row = h && h.closest('.trow:not(.head)');
+      if (!row) { e.preventDefault(); return; }
+      fromIdx = Number(row.dataset.i);
+      row.classList.add('dragging');
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        try { e.dataTransfer.setData('text/plain', String(fromIdx)); } catch { /* ignore */ }
+      }
+    });
+    list.addEventListener('dragover', (e) => {
+      if (fromIdx < 0) return;
+      const row = e.target.closest('.trow:not(.head)');
+      if (!row || !list.contains(row)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      const rect = row.getBoundingClientRect();
+      const before = e.clientY < rect.top + rect.height / 2;
+      if (overRow && overRow !== row) overRow.classList.remove('drop-before', 'drop-after');
+      overRow = row;
+      row.classList.toggle('drop-before', before);
+      row.classList.toggle('drop-after', !before);
+    });
+    list.addEventListener('drop', (e) => {
+      if (fromIdx < 0) return;
+      const row = e.target.closest('.trow:not(.head)');
+      if (!row || !list.contains(row)) return clear();
+      e.preventDefault();
+      const toRaw = Number(row.dataset.i), before = row.classList.contains('drop-before');
+      const arr = getArr(); if (!arr) return clear();
+      let dest = before ? toRaw : toRaw + 1;
+      if (dest > fromIdx) dest--;
+      if (dest !== fromIdx && dest >= 0 && dest < arr.length) {
+        const [item] = arr.splice(fromIdx, 1);
+        arr.splice(dest, 0, item);
+        clear();
+        onReorder();
+      } else clear();
+    });
+    list.addEventListener('dragend', clear);
+  }
+
   function resetTax() {
     state.tax = {
       subjects: state.data.subjects.map((s) => ({ id: s.id, name: s.name, class: normClass(s['class']) || '10', accent: s.accent, code: s.code || '', altCode: s.altCode || '', isNew: false })),
@@ -1822,42 +2048,56 @@
     };
     renderTax();
   }
-  const taxActs = (i, total, n, label, delAttrs, name) => `<span class="acts">
-        <button class="ib mv" type="button" data-k="up" aria-label="Move ${esc(label)} up" title="Move up" ${i === 0 ? 'disabled' : ''}>${icon('up')}</button>
-        <button class="ib mv" type="button" data-k="down" aria-label="Move ${esc(label)} down" title="Move down" ${i === total - 1 ? 'disabled' : ''}>${icon('down')}</button>
-        ${n ? `<button class="btn sm" type="button" data-k="move" title="Move these resources to another one, then remove this">Move ${n}\u2026</button>` : ''}
-        <button class="ib del" type="button" data-k="del" ${delAttrs} aria-label="Remove ${esc(name)}">${icon('trash')}</button></span>`;
+  const dragHandle = (label) => `<span class="drag-h" draggable="true" title="Drag to reorder ${esc(label)}" aria-hidden="true">${icon('grip')}</span>`;
+  const taxActs = (i, total, n, label, delAttrs, name, kind) => `<span class="acts">
+        <span class="mv-grp">
+          <button class="ib mv" type="button" data-k="up" aria-label="Move ${esc(label)} up" title="Move up" ${i === 0 ? 'disabled' : ''}>${icon('up')}</button>
+          <button class="ib mv" type="button" data-k="down" aria-label="Move ${esc(label)} down" title="Move down" ${i === total - 1 ? 'disabled' : ''}>${icon('down')}</button>
+        </span>
+        <span class="act-grp">
+          ${n ? `<button class="btn sm reassign" type="button" data-k="move" title="Reassign these resources to another ${kind}, then remove this one">Reassign ${n}</button>` : '<span class="reassign-sp" aria-hidden="true"></span>'}
+          <button class="ib del" type="button" data-k="del" ${delAttrs} aria-label="Remove ${esc(name)}">${icon('trash')}</button>
+        </span></span>`;
+  function syncTaxSaveBar() {
+    const t = state.tax; if (!t) return;
+    $('#taxSave').disabled = !t.dirty; $('#taxReset').disabled = !t.dirty;
+    $('#taxHint').textContent = t.dirty ? 'Unsaved changes. Renaming a type updates every resource that uses it.' : 'Subject colours appear on cards, chips and the subject grid.';
+    const bar = $('#taxSaveBar'); if (bar) bar.classList.toggle('is-dirty', !!t.dirty);
+  }
   function renderTax() {
     const t = state.tax; if (!t) return;
     const count = (id) => state.data.resources.filter((r) => r.subject === id).length;
     const tcount = (name) => state.data.resources.filter((r) => r.type === name).length;
     const visSubjs = t.subjects.map((s, i) => ({ s, i })).filter(({ s }) => normClass(s['class']) === state.adminClass);
-    $('#subjList').innerHTML = (visSubjs.length ? '<div class="trow head" aria-hidden="true"><span></span><span>Subject</span><span>Numeric code</span><span>Alpha code</span><span></span><span></span></div>' : '') + visSubjs.map(({ s, i }, pos) => {
+    $('#subjList').innerHTML = (visSubjs.length ? '<div class="trow head" aria-hidden="true"><span></span><span></span><span>Preview</span><span>Subject</span><span>Numeric code</span><span>Alpha code</span><span>Resources</span><span></span></div>' : '') + visSubjs.map(({ s, i }, pos) => {
       const n = s.isNew ? 0 : count(s.id);
       return `<div class="trow" data-i="${i}">
+        ${dragHandle(s.name || 'subject')}
         <input type="color" value="${esc(s.accent)}" data-k="accent" aria-label="Accent colour for ${esc(s.name)}">
+        ${swatchChipHtml(s.accent, s.altCode || s.name)}
         <label class="fld f-name"><span>Subject</span><input type="text" value="${esc(s.name)}" data-k="name" maxlength="40" aria-label="Subject name"></label>
         <label class="fld f-code"><span>Numeric code</span><input type="text" value="${esc(s.code)}" data-k="code" maxlength="3" placeholder="Code" spellcheck="false" aria-label="Numeric subject code for ${esc(s.name)}"></label>
         <label class="fld f-alt"><span>Alpha code</span><input type="text" value="${esc(s.altCode)}" data-k="altCode" maxlength="4" placeholder="Alt code" spellcheck="false" aria-label="Alphanumeric subject code for ${esc(s.name)}"></label>
         <span class="cnt">${n ? plural(n, 'resource') : 'unused'}</span>
-        ${taxActs(pos, visSubjs.length, n, s.name || 'subject', n ? 'disabled title="In use: use Move to put its resources elsewhere first"' : 'title="Remove subject"', s.name)}
+        ${taxActs(pos, visSubjs.length, n, s.name || 'subject', n ? 'disabled title="In use: use Reassign to put its resources elsewhere first"' : 'title="Remove subject"', s.name, 'subject')}
       </div>`;
     }).join('') || '<p class="hint">No subjects yet.</p>';
-    $('#typeList').innerHTML = t.types.map((x, i) => {
+    $('#typeList').innerHTML = (t.types.length ? '<div class="trow type head" aria-hidden="true"><span></span><span>Type</span><span>Resources</span><span></span></div>' : '') + t.types.map((x, i) => {
       const n = x.orig ? tcount(x.orig) : 0;
       return `<div class="trow type" data-i="${i}">
+        ${dragHandle(x.name || 'type')}
         <input type="text" value="${esc(x.name)}" data-k="name" maxlength="40" aria-label="Type name">
         <span class="cnt">${n ? plural(n, 'resource') : 'unused'}</span>
-        ${taxActs(i, t.types.length, n, x.name || 'type', n ? 'disabled title="In use: use Move to put its resources elsewhere first"' : 'title="Remove type"', x.name)}
+        ${taxActs(i, t.types.length, n, x.name || 'type', n ? 'disabled title="In use: use Reassign to put its resources elsewhere first"' : 'title="Remove type"', x.name, 'type')}
       </div>`;
     }).join('') || '<p class="hint">No types yet.</p>';
-    $('#taxSave').disabled = !t.dirty; $('#taxReset').disabled = !t.dirty;
-    $('#taxHint').textContent = t.dirty ? 'Unsaved changes. Renaming a type updates every resource that uses it.' : 'Subject colours appear on cards, chips and the subject grid.';
+    syncTaxSaveBar();
   }
-  const dirty = () => { state.tax.dirty = true; $('#taxSave').disabled = false; $('#taxReset').disabled = false; $('#taxHint').textContent = 'Unsaved changes. Renaming a type updates every resource that uses it.'; };
+  const dirty = () => { state.tax.dirty = true; syncTaxSaveBar(); };
   $('#subjList').addEventListener('input', (e) => {
     const row = e.target.closest('.trow'); if (!row) return; const s = state.tax.subjects[row.dataset.i];
     const k = e.target.dataset.k; if (k === 'name' || k === 'accent' || k === 'code' || k === 'altCode') s[k] = e.target.value;
+    if (k === 'accent' || k === 'altCode' || k === 'name') updateSwatchChip(row, s.accent, s.altCode || s.name);
     dirty();
   });
   $('#subjList').addEventListener('click', (e) => {
@@ -1873,6 +2113,8 @@
     if (removed && removed.orig) { state.tax.removedNames.push(removed.name || '(unnamed type)'); state.tax.removedTypes.push(removed.orig); }
     dirty(); renderTax();
   });
+  enableDragReorder('#subjList', () => state.tax && state.tax.subjects, () => { dirty(); renderTax(); });
+  enableDragReorder('#typeList', () => state.tax && state.tax.types, () => { dirty(); renderTax(); });
   function taxRowActions(listSel, key, kind) {
     $(listSel).addEventListener('click', (e) => {
       const b = e.target.closest('[data-k="up"],[data-k="down"],[data-k="move"]'); if (!b || b.disabled) return;
@@ -1895,14 +2137,14 @@
     const n = state.data.resources.filter((r) => (isS ? r.subject === from : r.type === from)).length;
     const targets = isS ? state.data.subjects.filter((s) => s.id !== from && normClass(s['class']) === normClass(item['class'])).map((s) => [s.id, s.name]) : state.data.types.filter((x) => x !== from).map((x) => [x, x]);
     if (!targets.length) return toast('There is nowhere to move them. Add another first.', { error: true });
-    const m = modal(`<h3>Move ${plural(n, 'resource')} out of \u201c${esc(label)}\u201d</h3><p>They are changed on the site right away. After that you can remove \u201c${esc(label)}\u201d.</p>
-      <div class="field"><label>Move to</label><select data-to>${targets.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select></div>
-      <div class="row-acts"><button class="btn" data-no type="button">Cancel</button><button class="btn btn-primary" data-yes type="button">Move ${n}</button></div>`, { cls: 'mid' });
+    const m = modal(`<h3>Reassign ${plural(n, 'resource')} from \u201c${esc(label)}\u201d</h3><p>They are changed on the site right away. After that you can remove \u201c${esc(label)}\u201d.</p>
+      <div class="field"><label>Reassign to</label><select data-to>${targets.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select></div>
+      <div class="row-acts"><button class="btn" data-no type="button">Cancel</button><button class="btn btn-primary" data-yes type="button">Reassign ${n}</button></div>`, { cls: 'mid' });
     m.card.querySelector('[data-no]').onclick = () => m.close();
     m.card.querySelector('[data-yes]').onclick = async () => {
       const to = m.card.querySelector('[data-to]').value; m.close();
       try {
-        await withBusy('Moving resources', (step) => commitMutation(`Move ${plural(n, 'resource')} out of ${label}`, (data) => {
+        await withBusy('Reassigning resources', (step) => commitMutation(`Reassign ${plural(n, 'resource')} from ${label}`, (data) => {
           data.resources.forEach((r) => {
             if (isS ? r.subject !== from : r.type !== from) return;
             if (isS) r.subject = to;
@@ -1910,7 +2152,7 @@
           });
           return data;
         }, {}, step));
-        renderTax(); toast(`Moved ${plural(n, 'resource')}. You can remove \u201c${label}\u201d now.`);
+        renderTax(); toast(`Reassigned ${plural(n, 'resource')}. You can remove \u201c${label}\u201d now.`);
       } catch (e) { showError(e); }
     };
   }
@@ -2003,9 +2245,10 @@
   function renderTiers() {
     const box = $('#tierList'), t = state.tiers; if (!box || !t) return;
     const count = (id) => state.data.resources.filter((r) => r.tier === id).length;
-    box.innerHTML = (t.items.length ? '<div class="trow tier head" aria-hidden="true"><span></span><span>Tier name</span><span>Views</span><span>Tooltip note</span><span>Code</span><span></span></div>' : '') + t.items.map((x, i) => {
+    box.innerHTML = (t.items.length ? '<div class="trow tier head" aria-hidden="true"><span></span><span></span><span>Tier name</span><span>Views</span><span>Tooltip note</span><span>Code</span><span></span></div>' : '') + t.items.map((x, i) => {
       const n = x.isNew ? 0 : count(x.id);
       return `<div class="trow tier" data-i="${i}">
+        ${dragHandle(x.name || 'tier')}
         <input type="color" value="${esc(x.color)}" data-k="color" aria-label="Colour for ${esc(x.name || 'tier ' + (i + 1))}">
         <label class="fld f-name"><span>Name</span><input type="text" value="${esc(x.name)}" data-k="name" maxlength="60" placeholder="Tier name" aria-label="Tier name"></label>
         <label class="fld f-min"><span>Views</span><input type="number" min="1" max="1000000" step="1" inputmode="numeric" value="${esc(x.min)}" data-k="min" aria-label="View threshold for ${esc(x.name || 'this tier')}"></label>
@@ -2015,9 +2258,15 @@
       </div>`;
     }).join('') || '<p class="hint">No tiers yet.</p>';
     $('#tierSave').disabled = !t.dirty; $('#tierReset').disabled = !t.dirty;
+    const tbar = $('#tierCard .tax-save'); if (tbar) tbar.classList.toggle('is-dirty', !!t.dirty);
     $('#tierHint').textContent = t.dirty ? 'Unsaved changes. Tiers are shown lowest to highest; saving reorders them by view threshold.' : 'Badge colours and thresholds shown here are what the public site and the Edit sheet use right now.';
   }
-  const tierDirty = () => { state.tiers.dirty = true; $('#tierSave').disabled = false; $('#tierReset').disabled = false; $('#tierHint').textContent = 'Unsaved changes. Tiers are shown lowest to highest; saving reorders them by view threshold.'; };
+  const tierDirty = () => {
+    state.tiers.dirty = true; $('#tierSave').disabled = false; $('#tierReset').disabled = false;
+    const tbar = $('#tierCard .tax-save'); if (tbar) tbar.classList.add('is-dirty');
+    $('#tierHint').textContent = 'Unsaved changes. Tiers are shown lowest to highest; saving reorders them by view threshold.';
+  };
+  enableDragReorder('#tierList', () => state.tiers && state.tiers.items, () => { tierDirty(); renderTiers(); });
   $('#tierList').addEventListener('input', (e) => {
     const row = e.target.closest('.trow'); if (!row) return; const x = state.tiers.items[row.dataset.i]; const k = e.target.dataset.k;
     if (k === 'name' || k === 'color' || k === 'note') x[k] = e.target.value;
@@ -2111,6 +2360,7 @@
         <label class="fld"><span>Total marks</span><input type="number" data-x="marks" min="10" max="200" inputmode="numeric" value="${esc(t.marks[r.id] || '')}" placeholder="${r.id === 'default' ? baseMarks('') : baseMarks(r.id)}" aria-label="Total marks for ${esc(r.name)}"></label>
       </div>`).join('');
     $('#xdSave').disabled = !t.dirty; $('#xdReset').disabled = !t.dirty;
+    const xbar = $('#xdCard .tax-save'); if (xbar) xbar.classList.toggle('is-dirty', !!t.dirty);
     $('#xdHint').textContent = t.dirty ? 'Unsaved changes.' : 'Grey numbers are the built-in values from config.js.';
   }
   $('#xdList').addEventListener('input', (e) => {
@@ -2118,7 +2368,9 @@
     const v = parseInt(inp.value, 10), k = inp.dataset.x, id = row.dataset.id;
     if (inp.value.trim() === '' || isNaN(v)) delete state.xd[k][id]; else state.xd[k][id] = v;
     inp.removeAttribute('aria-invalid');
-    state.xd.dirty = true; $('#xdSave').disabled = false; $('#xdReset').disabled = false; $('#xdHint').textContent = 'Unsaved changes.';
+    state.xd.dirty = true; $('#xdSave').disabled = false; $('#xdReset').disabled = false;
+    const xbar = $('#xdCard .tax-save'); if (xbar) xbar.classList.add('is-dirty');
+    $('#xdHint').textContent = 'Unsaved changes.';
   });
   $('#xdReset').addEventListener('click', resetXd);
   $('#xdSave').addEventListener('click', async () => {
@@ -2169,43 +2421,112 @@
       ${tot ? '' : '<p class="hint" style="margin-top:10px">No votes yet.</p>'}`;
   }
 
+  function normReqSubj(raw) {
+    const w = String(raw || '').trim().toLowerCase();
+    if (!w) return '';
+    const m = state.data.subjects.find((x) => x.id === w || x.name.toLowerCase() === w || x.name.toLowerCase().includes(w) || w.includes(x.name.toLowerCase()));
+    return m ? m.id : slug(w);
+  }
+  function matchFulfilled(r) {
+    const sid = normReqSubj(r.subject);
+    const yr = String(r.year || '').match(/\b(19|20)\d{2}\b/);
+    if (!sid && !yr) return null;
+    const text = String(r.text || '').toLowerCase();
+    return state.data.resources.find((x) => {
+      if (x.draft) return false;
+      if (sid && x.subject !== sid) return false;
+      if (yr && String(x.year) !== yr[0]) return false;
+      if (!sid && yr) {
+        const s = subj(x.subject);
+        return s && text.includes(s.name.toLowerCase().split(' ')[0]);
+      }
+      return true;
+    }) || null;
+  }
   async function renderRequests() {
     const box = $('#reqList'), cnt = $('#reqCount'); if (!box) return;
     const C = window.ICSE_COUNTER;
     if (!C || !C.ready() || !C.fetchRequests) { box.innerHTML = '<p class="hint">Firebase is not configured.</p>'; return; }
-    box.innerHTML = '<p class="hint">Loading requests…</p>';
+    if (!state.reqList) box.innerHTML = '<p class="hint">Loading requests…</p>';
     let list = null;
     try { list = await C.fetchRequests(); } catch { list = null; }
     if (!list) { box.innerHTML = '<p class="err">Could not load requests from Firestore. Check your Firestore rules for requests.</p>'; return; }
+    renderRequestsFromList(list);
+  }
+  function renderRequestsFromList(list) {
+    const box = $('#reqList'), cnt = $('#reqCount'); if (!box) return;
     // Requests cannot be deleted (the rules forbid it), so "Hide" is remembered in this browser only.
     const HK = 'icse:adm:reqHidden';
     let hid = []; try { hid = JSON.parse(localStorage.getItem(HK) || '[]'); } catch { hid = []; }
     const keyOf = (r) => String(r.at) + '|' + String(r.text || '').slice(0, 60);
     state.reqList = list; state.reqKey = keyOf; state.reqHK = HK;
-    const hidden = new Set(hid), shown = state.reqShowHidden ? list : list.filter((r) => !hidden.has(keyOf(r)));
-    const nHidden = list.filter((r) => hidden.has(keyOf(r))).length;
-    if (cnt) cnt.textContent = list.length - nHidden;
-    const tools = (nHidden ? `<button class="btn sm" type="button" data-req="toggle">${state.reqShowHidden ? 'Hide the ' + nHidden + ' hidden' : 'Show ' + nHidden + ' hidden'}</button> ` : '') + (list.length >= 100 ? '<span class="hint">Showing the newest 100.</span>' : '');
-    box.innerHTML = (tools ? `<div class="req-tools">${tools}</div>` : '') + (shown.length ? shown.map((r) => `
-      <div class="act req-item${hidden.has(keyOf(r)) ? ' is-hidden' : ''}" data-rk="${esc(keyOf(r))}">
+    if (!state.reqFilter) state.reqFilter = 'open';
+    const hidden = new Set(hid);
+    const groupCounts = new Map();
+    const enriched = list.map((r) => {
+      const k = keyOf(r);
+      const gk = `${normReqSubj(r.subject)}|${String(r.year || '').trim().toLowerCase()}`;
+      if (gk !== '|') groupCounts.set(gk, (groupCounts.get(gk) || 0) + 1);
+      const ful = matchFulfilled(r);
+      return { r, k, gk, isHid: hidden.has(k), ful };
+    });
+    const openCnt = enriched.filter((x) => !x.isHid && !x.ful).length;
+    const fulCnt = enriched.filter((x) => !x.isHid && !!x.ful).length;
+    const hidCnt = enriched.filter((x) => x.isHid).length;
+    if (cnt) cnt.textContent = openCnt;
+
+    const shown = enriched.filter((x) => {
+      if (state.reqFilter === 'open') return !x.isHid && !x.ful;
+      if (state.reqFilter === 'fulfilled') return !x.isHid && !!x.ful;
+      if (state.reqFilter === 'hidden') return x.isHid;
+      return true;
+    });
+    const grp = !!state.reqGroup;
+    const cards = grp
+      ? [...shown.reduce((m, x) => {
+          const g = x.gk !== '|' ? x.gk : x.k;
+          if (!m.has(g)) m.set(g, { lead: x, items: [x] });
+          else m.get(g).items.push(x);
+          return m;
+        }, new Map()).values()].sort((a, b) => b.items.length - a.items.length || (b.lead.r.at || 0) - (a.lead.r.at || 0))
+      : shown.map((x) => ({ lead: x, items: [x] }));
+
+    const pill = (id, label, n) => `<button class="chip sm" type="button" data-reqf="${id}" aria-pressed="${state.reqFilter === id ? 'true' : 'false'}">${label} <span class="n">${n}</span></button>`;
+    const tools = `<div class="req-tools">
+      <div class="req-pills">${pill('open', 'Open', openCnt)}${pill('fulfilled', 'Fulfilled', fulCnt)}${pill('hidden', 'Hidden', hidCnt)}${pill('all', 'All', enriched.length)}</div>
+      <button class="chip sm" type="button" data-req="group" aria-pressed="${grp ? 'true' : 'false'}">Group similar</button>
+    </div>${list.length >= 100 ? '<p class="hint" style="margin:0 0 8px">Showing the newest 100 requests. Hide status is stored in this browser only.</p>' : '<p class="hint" style="margin:0 0 8px">Hide status is stored in this browser only.</p>'}`;
+
+    box.innerHTML = tools + (cards.length ? cards.map(({ lead, items }) => {
+      const { r, k, gk, isHid, ful } = lead;
+      const demand = grp ? items.length : (gk !== '|' ? (groupCounts.get(gk) || 1) : 1);
+      const extraTxt = grp && items.length > 1 ? `<p class="hint" style="margin:4px 0 0">${items.length - 1} more similar request${items.length - 1 === 1 ? '' : 's'}</p>` : '';
+      return `
+      <div class="act req-item${isHid ? ' is-hidden' : ''}" data-rk="${esc(k)}">
         <div class="tx">
           <div class="req-meta">
             ${r.subject ? `<span class="badge req-b">${esc(r.subject)}</span>` : ''}
             ${r.year ? `<span class="badge req-b">${esc(r.year)}</span>` : ''}
+            ${demand > 1 ? `<span class="badge req-demand" title="${demand} requests for this subject and year">&times;${demand} demand</span>` : ''}
+            ${ful ? `<span class="badge live" title="${esc('Matched live resource: ' + ful.title)}">Fulfilled</span>` : ''}
             <span class="req-at">${Number.isFinite(r.at) && r.at > 0 && r.at < 8.64e15 ? esc(ago(new Date(r.at).toISOString())) : ''}</span>
           </div>
-          <p class="req-txt">${esc(r.text)}</p>
+          <p class="req-txt">${esc(r.text)}</p>${extraTxt}
           <div class="req-acts">
-            <button class="btn sm" type="button" data-req="upload">${icon('upload')}Upload this paper</button>
+            ${ful ? `<button class="btn sm" type="button" data-req="openful" data-fid="${esc(ful.id)}">View match</button>` : `<button class="btn sm" type="button" data-req="upload">${icon('upload')}Upload this paper</button>`}
             <button class="btn sm" type="button" data-req="copy">Copy</button>
-            <button class="btn sm" type="button" data-req="hide">${hidden.has(keyOf(r)) ? 'Unhide' : 'Hide'}</button>
+            <button class="btn sm" type="button" data-req="hide">${isHid ? 'Unhide' : 'Hide'}</button>
           </div>
         </div>
-      </div>`).join('') : '<p class="hint">' + (list.length ? 'All requests are hidden.' : 'No missing paper requests yet.') + '</p>');
+      </div>`;
+    }).join('') : `<p class="hint">${state.reqFilter === 'open' ? 'No open missing paper requests!' : 'No requests in this filter.'}</p>`);
   }
   $('#reqList').addEventListener('click', async (e) => {
+    const pf = e.target.closest('[data-reqf]');
+    if (pf) { state.reqFilter = pf.dataset.reqf; if (state.reqList) renderRequestsFromList(state.reqList); return; }
     const b = e.target.closest('[data-req]'); if (!b) return;
-    if (b.dataset.req === 'toggle') { state.reqShowHidden = !state.reqShowHidden; return renderRequests(); }
+    if (b.dataset.req === 'group') { state.reqGroup = !state.reqGroup; if (state.reqList) renderRequestsFromList(state.reqList); return; }
+    if (b.dataset.req === 'openful') { const f = state.data.resources.find((x) => x.id === b.dataset.fid); if (f) openEdit(f); return; }
     const item = b.closest('[data-rk]'); const r = item && (state.reqList || []).find((x) => state.reqKey(x) === item.dataset.rk); if (!r) return;
     if (b.dataset.req === 'copy') {
       try { await navigator.clipboard.writeText(r.text || ''); toast('Copied'); } catch { toast('Could not copy. Select the text and copy it.', { error: true }); }
@@ -2214,7 +2535,7 @@
       const k = state.reqKey(r), i = hid.indexOf(k);
       if (i >= 0) hid.splice(i, 1); else hid.push(k);
       try { localStorage.setItem(state.reqHK, JSON.stringify(hid.slice(-300))); } catch { /* storage blocked: the hide lasts until the page reloads */ }
-      renderRequests();
+      if (state.reqList) renderRequestsFromList(state.reqList);
     } else if (b.dataset.req === 'upload') {
       if (state.editor && state.editor.isDirty() && !(await confirmDialog({ title: 'Replace the upload form?', body: '<p>The upload form has details that are not saved. Filling it from this request discards them.</p>', ok: 'Replace', danger: true, cancel: 'Keep it' }))) return;
       state.uploadMode = 'single'; if (state.editor) { state.editor.destroy(); state.editor = null; }
@@ -2237,17 +2558,76 @@
     const h = $('#histList'); h.innerHTML = '<p class="hint">Loading history</p>';
     try {
       const list = await GH.history(30);
-      h.innerHTML = list.map((c) => {
+      state.histList = list;
+      h.innerHTML = list.map((c, idx) => {
         const first = c.message.split('\n')[0], mine = first.startsWith(AC.commitPrefix);
-        return `<div class="act"><i class="dot" style="--accent:${mine ? '#fff' : '#777'}"></i><div class="tx"><b>${esc(first.replace(AC.commitPrefix, '').trim())}</b><span>${esc(c.author)}, ${esc(ago(c.date))}${mine ? '' : ', outside admin'}</span></div><a href="${esc(c.url)}" target="_blank" rel="noopener">View</a></div>`;
+        return `<div class="act"><i class="dot" style="--accent:${mine ? '#fff' : '#777'}"></i><div class="tx"><b>${esc(first.replace(AC.commitPrefix, '').trim())}</b><span>${esc(c.author)}, ${esc(ago(c.date))}${mine ? '' : ', outside admin'}</span></div><div class="hist-acts">${mine && idx > 0 ? `<button class="btn sm" type="button" data-revert="${esc(c.sha)}">Revert</button>` : ''}<a href="${esc(c.url)}" target="_blank" rel="noopener">View</a></div></div>`;
       }).join('') || '<p class="hint">No commits found.</p>';
     } catch (e) { h.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
   }
+  $('#histList').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-revert]'); if (!b) return;
+    const sha = b.dataset.revert;
+    const c = (state.histList || []).find((x) => x.sha === sha);
+    let fileList = '';
+    try {
+      const d = await withBusy('Inspecting commit', () => GH.commitDetails(sha));
+      const files = Array.isArray(d.files) ? d.files : [];
+      fileList = files.map((f) => `<li><span class="badge req-b">${esc(f.status)}</span> ${esc(f.filename)}</li>`).join('');
+    } catch (err) { showError(err); return; }
+    const msg = c ? c.message.split('\n')[0].replace(AC.commitPrefix, '').trim() : sha.slice(0, 7);
+    const hasRes = fileList.includes('resources.json');
+    const ok = await confirmDialog({
+      title: `Revert commit?`,
+      body: `<p><b>${esc(msg)}</b></p><p>Files that will be restored from this commit's parent:</p><ul class="diff-list">${fileList || '<li class="dim">No file details</li>'}</ul>${hasRes ? '<p class="err" style="margin-top:8px">Note: this commit touched resources.json. If newer commits also edited resources.json, reverting it will overwrite those newer list entries.</p>' : ''}<p class="hint" style="margin-top:8px">Creates a new commit — nothing is erased from history.</p>`,
+      ok: 'Revert commit', danger: true
+    });
+    if (!ok) return;
+    try {
+      const nc = await withBusy('Reverting', (step) => GH.revertCommit(sha, step));
+      await reload(); refreshHead(); renderActivity();
+      doneDialog({ title: 'Commit reverted', body: 'A new revert commit was pushed. The site updates after Cloudflare Pages redeploys.', url: nc.url });
+    } catch (err) { showError(err); }
+  });
+
+  function downloadCsv(filename, headers, rows) {
+    const cell = (v) => {
+      const s = v == null ? '' : String(v);
+      return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    const csv = [headers.map(cell).join(',')].concat(rows.map((r) => r.map(cell).join(','))).join('\r\n') + '\r\n';
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast('CSV exported');
+  }
 
   window.ADM_UI = { confirmDialog, toast };   // used by admin-arena.js
+  window.ADM_APP = {
+    state, reload, show: (t, o) => show(t, o), openEdit, filtered,
+    dlTotal, openTotal, examTotal, watchTotal, subj, isPaperType, noSchemeType, examCfg, X,
+    withBusy, showError, confirmDialog, doneDialog, toast, modal, downloadCsv, fmtSize, fmtDate, today, esc, icon,
+    getExamDates: () => examDates,
+    getExamsRaw: () => examsRaw,
+    setExamsRaw: (d) => indexExamDates(d),
+    refreshExams: () => loadExamDates(true),
+    setLibFilter: (patch) => {
+      if (patch.clear) clearFilters();
+      Object.assign(state.filters, patch.filters || {});
+      if ($('#lq')) $('#lq').value = state.filters.q || '';
+      renderFilters(); renderLibrary(); show('library');
+    },
+    prefillUpload: async (o) => {
+      if (state.editor && state.editor.isDirty() && !(await confirmDialog({ title: 'Replace the upload form?', body: '<p>The upload form has unsaved details. Filling it from this cell discards them.</p>', ok: 'Replace', danger: true, cancel: 'Keep it' }))) return;
+      state.uploadMode = 'single'; if (state.editor) { state.editor.destroy(); state.editor = null; }
+      show('upload'); if (state.editor && state.editor.prefill) state.editor.prefill(o);
+      toast('Prefilled from Coverage Matrix. Choose the PDF to continue.');
+    },
+    deletePaths: (msg, paths) => GH.commit({ message: `${AC.commitPrefix} ${msg}`, deletes: paths })
+  };
 
   /* ---------- header, tabs ---------- */
-  const TABS = ['upload', 'library', 'taxonomy', 'activity', 'analytics', 'arena'];
+  const TABS = ['upload', 'library', 'coverage', 'health', 'taxonomy', 'config', 'activity', 'analytics', 'arena'];
   const tabFromHash = () => { const h = location.hash.replace('#', ''); return TABS.includes(h) ? h : null; };
   function show(tab, { fromHash = false, replace = false } = {}) {
     state.tab = tab; SS.set('icse:adm:tab', tab);
@@ -2260,7 +2640,7 @@
     if (tab === 'taxonomy' && (!state.tiers || !state.tiers.dirty)) resetTiers();
     if (tab === 'taxonomy' && (!state.xd || !state.xd.dirty)) resetXd();
     if (tab === 'activity') renderActivity();
-    window.dispatchEvent(new CustomEvent('adm:tab', { detail: tab }));   // admin-analytics.js starts and stops its live refresh
+    window.dispatchEvent(new CustomEvent('adm:tab', { detail: tab }));   // admin-analytics.js, admin-arena.js, admin-tools.js
   }
   if ($('#admClassSeg')) {
     $('#admClassSeg').addEventListener('click', (e) => {
@@ -2270,12 +2650,51 @@
   }
   renderAdminClassUI();
   $('.tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) show(b.dataset.tab); });
+  if ($('.tax-jump')) $('.tax-jump').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-jump]'); if (!b) return;
+    const target = $(b.dataset.jump);
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (!state.user) return;
+    const mod = e.metaKey || e.ctrlKey;
+    const key = e.key.toLowerCase();
+    const dlgOpen = !!$('.dlg');
+    const inField = /^(input|textarea|select)$/i.test((e.target && e.target.tagName) || '') || !!(e.target && e.target.isContentEditable);
+    // Cmd/Ctrl+K focuses Library search from anywhere
+    if (mod && key === 'k' && !dlgOpen) {
+      e.preventDefault();
+      if (state.tab !== 'library') show('library');
+      const q = $('#lq'); if (q) { q.focus(); q.select(); }
+      return;
+    }
+    // '/' focuses Library search when not typing in a field
+    if (key === '/' && !mod && !e.altKey && !dlgOpen && !inField && state.tab === 'library') {
+      e.preventDefault();
+      const q = $('#lq'); if (q) q.focus();
+      return;
+    }
+    // Cmd/Ctrl+S triggers Save for active Edit modal or dirty Taxonomy card
+    if (mod && key === 's') {
+      const modalSave = $('.dlg .ed-actions [data-a="save"]');
+      if (modalSave && !modalSave.disabled) { e.preventDefault(); modalSave.click(); return; }
+      if (dlgOpen || state.tab !== 'taxonomy') return;
+      const ae = document.activeElement;
+      const btn = (ae && ae.closest('#tierCard')) ? $('#tierSave')
+        : (ae && ae.closest('#xdCard')) ? $('#xdSave')
+        : (ae && (ae.closest('#subjCard') || ae.closest('#typeCard'))) ? $('#taxSave')
+        : [$('#taxSave'), $('#tierSave'), $('#xdSave')].find((b) => b && !b.disabled);
+      if (btn && !btn.disabled) { e.preventDefault(); btn.click(); }
+      else e.preventDefault();
+    }
+  });
   window.addEventListener('hashchange', () => { const t = tabFromHash(); if (state.user && t && t !== state.tab) show(t, { fromHash: true }); });
   // a dot on a tab that holds changes nobody has saved yet
   function updateDots() {
     const tax = !!((state.tax && state.tax.dirty) || (state.tiers && state.tiers.dirty) || (state.xd && state.xd.dirty));
     const up = !!(state.editor && state.editor.isDirty && state.editor.isDirty());
-    [['taxonomy', tax], ['upload', up]].forEach(([t, on]) => { const b = document.querySelector(`.tabs [data-tab="${t}"]`); if (b) { b.toggleAttribute('data-dirty', on); b.title = on ? 'Unsaved changes' : ''; } });
+    const cfg = !!(window.ADM_TOOLS && window.ADM_TOOLS.isDirty && window.ADM_TOOLS.isDirty());
+    [['taxonomy', tax], ['upload', up], ['config', cfg]].forEach(([t, on]) => { const b = document.querySelector(`.tabs [data-tab="${t}"]`); if (b) { b.toggleAttribute('data-dirty', on); b.title = on ? 'Unsaved changes' : ''; } });
   }
   setInterval(updateDots, 700);
 
@@ -2285,6 +2704,7 @@
     if (state.tiers && !state.tiers.dirty) resetTiers();
     if (state.xd && !state.xd.dirty) resetXd();
     $('#libCount').textContent = state.data.resources.length;
+    window.dispatchEvent(new CustomEvent('adm:data'));
   }
 
   $('#outBtn').addEventListener('click', async () => {
@@ -2296,6 +2716,17 @@
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'resources-backup-' + today() + '.json';
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     toast('Backup downloaded');
+  });
+  if ($('#exportCsvBtn')) $('#exportCsvBtn').addEventListener('click', () => {
+    const list = filtered();
+    const headers = ['ID', 'Title', 'Subject', 'Type', 'Year', 'Status', 'Downloads', 'Opens', 'Exams', 'Watching', 'Pages', 'Size KB', 'Minutes', 'Marks', 'msFrom', 'Added', 'Updated', 'File'];
+    const rows = list.map((r) => [
+      r.id, r.title, (subj(r.subject) || {}).name || r.subject || '', r.type || '', r.year || '',
+      r.draft ? 'Draft' : 'Live', dlTotal(r), openTotal(r), examTotal(r), watchTotal(r),
+      r.pages || '', r.size_kb || '', r.minutes || '', r.marks || '',
+      Number.isInteger(r.msFrom) ? r.msFrom : '', r.added || '', r.updated || '', r.file || ''
+    ]);
+    downloadCsv('icse-library-' + today() + '.csv', headers, rows);
   });
   $('#undoBtn').addEventListener('click', async () => {
     const ok = await confirmDialog({ title: 'Undo the last change?', body: `<p>${esc(state.headMsg.replace(AC.commitPrefix, '').trim())}</p><p>This adds a new commit that restores everything to how it was before. Nothing is erased from history.</p>`, ok: 'Undo it' });

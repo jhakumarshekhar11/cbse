@@ -23,7 +23,8 @@
   const K = {
     saved: 'icse:saved', hist: 'icse:exam:history', prog: 'icse:progress', page: 'icse:page:', duels: 'icse:duels:mine',
     theme: 'icse:theme', sort: 'icse:sort', view: 'icse:view', beep: 'icse:exam:beep', cls: 'cbse:class',
-    life: 'icse:lb:life', nick: 'icse:nick', hint: 'icse:acct', uid: 'icse:acct:uid', queue: 'icse:acct:queue'
+    life: 'icse:lb:life', nick: 'icse:nick', subjects: 'icse:subjects', goals: 'icse:goals',
+    hint: 'icse:acct', uid: 'icse:acct:uid', queue: 'icse:acct:queue'
   };
   const LS = {
     get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
@@ -68,6 +69,20 @@
     const c = LS.get(K.cls); if (c === '10' || c === '12') prefs.cls = c;
     const lf = jget(K.life, null); if (isObj(lf)) prefs.life = lf;
     const nk = LS.get(K.nick); if (typeof nk === 'string' && /^[A-Za-z0-9_-]{3,20}$/.test(nk)) prefs.nick = nk;
+    const subs = jget(K.subjects, null);
+    if (Array.isArray(subs)) {
+      const cleanSubs = [...new Set(subs.filter((x) => typeof x === 'string' && okKey(x)))].sort();
+      if (cleanSubs.length) prefs.subjects = cleanSubs;
+    }
+    const gl = jget(K.goals, null);
+    if (isObj(gl)) {
+      const cleanGoals = {};
+      Object.entries(gl).forEach(([k, v]) => {
+        const n = Math.round(Number(v));
+        if (okKey(k) && Number.isFinite(n) && n >= 1 && n <= 100) cleanGoals[k] = n;
+      });
+      if (Object.keys(cleanGoals).length) prefs.goals = cleanGoals;
+    }
     const duels = {};
     (jget(K.duels, []) || []).forEach((d) => { if (d && okKey(d.code) && d.rid) duels[d.code] = d; });
     return { saved, history, progress, prefs, duels };
@@ -103,6 +118,25 @@
     if (typeof tp.beep === 'boolean' && tp.beep !== cp.beep) LS.set(K.beep, tp.beep ? '1' : '0');
     if ((tp.cls === '10' || tp.cls === '12') && tp.cls !== cp.cls) { LS.set(K.cls, tp.cls); if (App && App.applyPrefs) App.applyPrefs({ cls: tp.cls }); }
     if (typeof tp.nick === 'string' && /^[A-Za-z0-9_-]{3,20}$/.test(tp.nick) && tp.nick !== cp.nick) { LS.set(K.nick, tp.nick); emit('account:data', { nick: tp.nick }); }
+    const normSubs = (v) => (Array.isArray(v) ? [...new Set(v.filter((x) => typeof x === 'string' && okKey(x)))].sort() : []);
+    const remSubs = normSubs(tp.subjects), curSubs = normSubs(cp.subjects);
+    if (!eq(remSubs, curSubs)) {
+      remSubs.length ? jset(K.subjects, remSubs) : LS.del(K.subjects);
+      emit('account:data', { subjects: remSubs });
+    }
+    const normGoals = (v) => {
+      const o = {};
+      if (isObj(v)) Object.entries(v).forEach(([k, val]) => {
+        const n = Math.round(Number(val));
+        if (okKey(k) && Number.isFinite(n) && n >= 1 && n <= 100) o[k] = n;
+      });
+      return o;
+    };
+    const remGoals = normGoals(tp.goals), curGoals = normGoals(cp.goals);
+    if (!eq(remGoals, curGoals)) {
+      Object.keys(remGoals).length ? jset(K.goals, remGoals) : LS.del(K.goals);
+      emit('account:data', { goals: remGoals });
+    }
     if (!eq(cur.duels || {}, target.duels || {})) {
       const list = Object.values(target.duels || {}).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 50);
       jset(K.duels, list);
@@ -114,11 +148,18 @@
   function union(loc, rem) {
     const progress = Object.assign({}, loc.progress);
     Object.entries(rem.progress).forEach(([rid, v]) => { if (!progress[rid] || (v.at || 0) >= (progress[rid].at || 0)) progress[rid] = v; });
+    const mergedPrefs = Object.assign({}, loc.prefs, rem.prefs);
+    if (loc.prefs.life || rem.prefs.life) {
+      mergedPrefs.life = lifeRank(rem.prefs.life) > lifeRank(loc.prefs.life) ? rem.prefs.life : loc.prefs.life;
+    }
+    if (loc.prefs.goals || rem.prefs.goals) {
+      mergedPrefs.goals = Object.assign({}, loc.prefs.goals, rem.prefs.goals);
+    }
     return {
       saved: Object.assign({}, loc.saved, rem.saved),
       history: Object.assign({}, loc.history, rem.history),
       progress,
-      prefs: Object.assign({}, loc.prefs, rem.prefs, (loc.prefs.life || rem.prefs.life) ? { life: lifeRank(rem.prefs.life) > lifeRank(loc.prefs.life) ? rem.prefs.life : loc.prefs.life } : {}),
+      prefs: mergedPrefs,
       // a finished duel is never replaced by an older unfinished copy
       duels: Object.entries(rem.duels || {}).reduce((all, [k, v]) => {
         if (!(all[k] && all[k].status === 'done' && v.status !== 'done')) all[k] = v;
@@ -165,7 +206,12 @@
   const hint = () => jget(K.hint, null);
   const signedIn = () => !!user || !!hint();
 
-  function setStatus(s) { status = s; if (s === 'synced') lastSync = Date.now(); renderMenu(); }
+  function setStatus(s) {
+    status = s;
+    if (s === 'synced') lastSync = Date.now();
+    renderMenu();
+    emit('account:status', { status: s, lastSync });
+  }
 
   function remoteOf(snap) {
     const d = snap.exists() ? snap.data() : {};
@@ -348,7 +394,7 @@
   }
 
   function wipeLocal() {
-    [K.saved, K.hist, K.prog, K.duels, K.life, K.nick, K.hint, K.uid, K.queue].forEach(LS.del);
+    [K.saved, K.hist, K.prog, K.duels, K.life, K.nick, K.subjects, K.goals, K.hint, K.uid, K.queue].forEach(LS.del);
     try {
       const gone = [];
       for (let i = 0; i < localStorage.length; i++) { const key = localStorage.key(i); if (key && key.indexOf(K.page) === 0) gone.push(key); }
@@ -542,10 +588,15 @@
   /* ---------- nav button + account menu ---------- */
   const navIn = document.querySelector('.nav-in');
   const nav = document.querySelector('.nav');
+  const onAccPage = () => /^\/acc(?:\/|$)/.test(location.pathname);
   let btn = null, menu = null, M = {};
   if (navIn) {
     btn = h('button', { class: 'pill acct-btn', id: 'acctBtn', type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false' });
-    btn.addEventListener('click', () => (signedIn() ? toggleMenu() : openDialog('login')));
+    btn.addEventListener('click', () => {
+      if (!signedIn()) openDialog('login');
+      else if (onAccPage()) toggleMenu();
+      else location.href = '/acc/';
+    });
     navIn.insertBefore(btn, document.getElementById('navToggle'));   // the hamburger (if the page has one) stays last
   }
 
@@ -603,15 +654,25 @@
     btn.textContent = '';
     if (u) {
       btn.classList.add('on');
-      btn.setAttribute('aria-label', 'Account: ' + (u.name || u.email));
-      btn.title = u.email || 'Your account';
+      if (onAccPage()) {
+        btn.setAttribute('aria-haspopup', 'dialog');
+        btn.setAttribute('aria-expanded', menu && !menu.hidden ? 'true' : 'false');
+        btn.setAttribute('aria-label', 'Account menu: ' + (u.name || u.email));
+        btn.title = u.email || 'Your account';
+      } else {
+        btn.removeAttribute('aria-haspopup');
+        btn.removeAttribute('aria-expanded');
+        btn.setAttribute('aria-label', 'Open account dashboard: ' + (u.name || u.email));
+        btn.title = 'Account dashboard — Profile, Leaderboards & Paper Duels';
+      }
       btn.append(avatar(u), h('span', { class: 'lbl' }, first(u.name) || first(u.email.split('@')[0])));
     } else {
       btn.classList.remove('on');
-      btn.setAttribute('aria-label', 'Log in or sign up');
-      btn.title = 'Log in to save your bookmarks, history and settings';
-      btn.innerHTML = ICON.user + '<span class="lbl">Log in</span>';
+      btn.setAttribute('aria-haspopup', 'dialog');
       btn.setAttribute('aria-expanded', 'false');
+      btn.setAttribute('aria-label', 'Log in or sign up');
+      btn.title = 'Log in to open your dashboard, save bookmarks and compete in duels';
+      btn.innerHTML = ICON.user + '<span class="lbl">Log in</span>';
     }
   }
   function buildMenu() {
@@ -646,7 +707,11 @@
   }
   const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 45 ? 'just now' : s < 3600 ? Math.round(s / 60) + ' min ago' : 'today'; };
   function toggleMenu() { buildMenu(); menu.hidden ? openMenu() : closeMenu(); }
-  function openMenu() { buildMenu(); renderMenu(); menu.hidden = false; btn.setAttribute('aria-expanded', 'true'); init().catch(() => {}); }
+  function openMenu() {
+    buildMenu(); renderMenu(); menu.hidden = false; btn.setAttribute('aria-expanded', 'true'); init().catch(() => {});
+    const f = menu.querySelector('button:not([hidden]):not([disabled])');
+    if (f) f.focus({ preventScroll: true });
+  }
   function closeMenu() { if (menu) menu.hidden = true; if (btn) btn.setAttribute('aria-expanded', 'false'); }
 
   async function logout() {
@@ -735,13 +800,15 @@
     D.sub.textContent = reason || SUB;
     returnFocus = document.activeElement;
     dlg.hidden = false;
+    document.documentElement.classList.add('no-scroll');
     renderDialogState();
-    (OPT.email ? D.email : D.google).focus();
+    if (!(matchMedia && matchMedia('(pointer: coarse)').matches)) (OPT.email ? D.email : D.google).focus();
     init().catch(() => setMsg('Could not load sign-in. Check your connection and try again.'));
   }
   function closeDialog() {
     if (!dlg || dlg.hidden) return;
     dlg.hidden = true; D.pw.value = ''; D.pw.type = 'password'; D.show.textContent = 'Show'; setBusy(false);
+    document.documentElement.classList.remove('no-scroll');
     justLoggedIn = justLoggedIn && !!user;
     if (returnFocus && returnFocus.focus) returnFocus.focus({ preventScroll: true });
   }
@@ -869,11 +936,14 @@
     const pwUser = isPasswordUser(user);
     S.pwForm.hidden = !pwUser; S.google.hidden = pwUser;
     sReturn = document.activeElement;
-    sdlg.hidden = false; S.name.focus();
+    sdlg.hidden = false;
+    document.documentElement.classList.add('no-scroll');
+    if (!(matchMedia && matchMedia('(pointer: coarse)').matches)) S.name.focus();
   }
   function closeSettings() {
     if (!sdlg || sdlg.hidden) return;
     sdlg.hidden = true; S.cur.value = S.pw.value = '';
+    document.documentElement.classList.remove('no-scroll');
     if (sReturn && sReturn.focus) sReturn.focus({ preventScroll: true });
   }
   async function saveName(e) {
@@ -1228,6 +1298,62 @@
       emit('account:data', { nick: n });
       scheduleLbAutoSync(200);
       return true;
+    },
+    subjects: () => {
+      const s = jget(K.subjects, []);
+      return Array.isArray(s) ? [...new Set(s.filter((x) => typeof x === 'string' && okKey(x)))].sort() : [];
+    },
+    setSubjects: (list) => {
+      const cleanList = Array.isArray(list) ? [...new Set(list.filter((x) => typeof x === 'string' && okKey(x)))].sort() : [];
+      cleanList.length ? jset(K.subjects, cleanList) : LS.del(K.subjects);
+      if (user || hint()) {
+        enqueue([{ d: 'prefs', k: 'subjects', v: cleanList.length ? cleanList : null }]);
+        if (mirror) {
+          if (cleanList.length) mirror.prefs.subjects = cleanList.slice();
+          else delete mirror.prefs.subjects;
+        } else dirtyBefore = true;
+        scheduleFlush(250);
+      }
+      emit('icse:pref', { key: 'subjects', value: cleanList });
+      emit('account:data', { subjects: cleanList });
+      return cleanList;
+    },
+    goals: () => {
+      const g = objOf(jget(K.goals, {}));
+      const out = {};
+      Object.entries(g).forEach(([k, v]) => {
+        const n = Math.round(Number(v));
+        if (okKey(k) && Number.isFinite(n) && n >= 1 && n <= 100) out[k] = n;
+      });
+      return out;
+    },
+    setGoal: (subjectId, pct) => {
+      if (!okKey(subjectId)) return null;
+      const g = objOf(jget(K.goals, {}));
+      if (pct == null || String(pct).trim() === '') delete g[subjectId];
+      else {
+        const n = Math.round(Number(pct));
+        if (!Number.isFinite(n) || n < 1 || n > 100) return null;
+        g[subjectId] = n;
+      }
+      const cleanGoals = {};
+      Object.entries(g).forEach(([k, v]) => {
+        const n = Math.round(Number(v));
+        if (okKey(k) && Number.isFinite(n) && n >= 1 && n <= 100) cleanGoals[k] = n;
+      });
+      const hasAny = Object.keys(cleanGoals).length > 0;
+      hasAny ? jset(K.goals, cleanGoals) : LS.del(K.goals);
+      if (user || hint()) {
+        enqueue([{ d: 'prefs', k: 'goals', v: hasAny ? cleanGoals : null }]);
+        if (mirror) {
+          if (hasAny) mirror.prefs.goals = clone(cleanGoals);
+          else delete mirror.prefs.goals;
+        } else dirtyBefore = true;
+        scheduleFlush(250);
+      }
+      emit('icse:pref', { key: 'goals', value: cleanGoals });
+      emit('account:data', { goals: cleanGoals });
+      return cleanGoals;
     },
     syncLeaderboards,
     getToken: async () => {

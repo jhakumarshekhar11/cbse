@@ -196,7 +196,8 @@
   }
   // points: [{ label, v }]; kind: 'line' | 'bars'. Returns nothing, draws into el.
   function chart(el, points, o) {
-    const W = Math.max(280, el.clientWidth || 640), H = o.h || 220, L = 40, R = 10, T = 12, B = 26;
+    const cw = Math.round(el.clientWidth || 640);
+    const W = Math.max(240, cw), H = o.h || 220, L = 40, R = 10, T = 12, B = 26;
     const iw = W - L - R, ih = H - T - B;
     const max = niceMax(Math.max(1, ...points.map((p) => p.v)));
     const n = points.length;
@@ -237,14 +238,24 @@
       const v = document.createElement('b'); v.textContent = num(p.v) + ' ' + o.unit; const l = document.createElement('span'); l.textContent = p.label;
       const key = document.createElement('i'); key.style.background = o.color;
       tip.append(l, key, v);
-      const tw = tip.offsetWidth; tip.style.left = Math.max(4, Math.min(W - tw - 4, x - tw / 2)) + 'px'; tip.style.top = Math.max(0, yAt(p.v) - 48) + 'px';
+      const hostW = el.clientWidth || W, tw = tip.offsetWidth;
+      const px = (x / W) * (svg.getBoundingClientRect().width || hostW);
+      tip.style.left = Math.max(4, Math.min(hostW - tw - 4, px - tw / 2)) + 'px';
+      tip.style.top = Math.max(0, yAt(p.v) - 48) + 'px';
     };
     const hide = () => { cur = -1; tip.hidden = true; cross.hidden = true; dot.hidden = true; svg.querySelectorAll('.an-col.hot').forEach((b) => b.classList.remove('hot')); };
-    svg.addEventListener('pointermove', (e) => {
+    const idxFrom = (e) => {
       const r = svg.getBoundingClientRect(), px = ((e.clientX - r.left) / r.width) * W;
-      show(o.kind === 'bars' ? Math.floor(((px - L) / iw) * n) : Math.round(((px - L) / iw) * (n - 1)));
+      return o.kind === 'bars' ? Math.floor(((px - L) / iw) * n) : Math.round(((px - L) / iw) * (n - 1));
+    };
+    svg.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') show(idxFrom(e)); });
+    svg.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse') return;
+      const idx = Math.max(0, Math.min(n - 1, idxFrom(e)));
+      if (idx === cur) hide(); else show(idx);
     });
-    svg.addEventListener('pointerleave', hide);
+    svg.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') hide(); });
+    svg.addEventListener('pointercancel', hide);
     svg.addEventListener('blur', hide);
     svg.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); show((cur < 0 ? (e.key === 'ArrowRight' ? -1 : n) : cur) + (e.key === 'ArrowRight' ? 1 : -1)); }
@@ -286,8 +297,69 @@
     return collapsed ? `<div class="glass tax-card an-setup"><details><summary>Setup steps</summary>${inner}</details></div>` : `<div class="glass tax-card an-setup">${inner}</div>`;
   }
 
+  /* ---------- Content insights (Firestore + catalog, works without GA4) ---------- */
+  function insightsData() {
+    const A = window.ADM_APP;
+    if (!A || !A.state || !A.state.data) return { alerts: [], demand: [] };
+    const R = (A.state.data.resources || []).filter((r) => !r.draft);
+    const alerts = R
+      .map((r) => {
+        const o = A.openTotal(r), d = A.dlTotal(r);
+        return { r, o, d, rate: o > 0 ? d / o : 0 };
+      })
+      .filter((x) => x.o >= 15 && x.rate < 0.15)
+      .sort((a, b) => a.rate - b.rate || b.o - a.o)
+      .slice(0, 12);
+
+    const bySub = new Map();
+    (A.state.data.subjects || []).forEach((s) => bySub.set(s.id, { s, papers: 0, opens: 0, dls: 0 }));
+    R.forEach((r) => {
+      if (!bySub.has(r.subject)) return;
+      const e = bySub.get(r.subject);
+      e.papers++; e.opens += A.openTotal(r); e.dls += A.dlTotal(r);
+    });
+    const demand = [...bySub.values()]
+      .filter((e) => e.papers > 0)
+      .map((e) => Object.assign(e, { perPaper: e.opens / e.papers }))
+      .sort((a, b) => b.perPaper - a.perPaper);
+    return { alerts, demand };
+  }
+
+  function insightsHtml() {
+    const A = window.ADM_APP;
+    if (!A || !A.state || !A.state.data || !(A.state.data.resources || []).length) return '';
+    const { alerts, demand } = insightsData();
+    const maxP = Math.max(1, ...demand.map((x) => x.perPaper));
+    return `<div class="glass tax-card an-insights" style="margin-top:16px">
+      <div class="tax-head">
+        <h2>Content Insights <span class="hint" style="font-weight:400">(live Firestore counts)</span></h2>
+        <button class="btn sm" id="anExportInsights" type="button">Export CSV</button>
+      </div>
+      <div class="an-grid2">
+        <div>
+          <h3 class="an-h3">High-view / low-download alerts (&ge;15 opens, &lt;15% DL)</h3>
+          ${alerts.length ? `<div class="act-list">${alerts.map((x) => `
+            <div class="act">
+              <i class="dot" style="--accent:#fbbf24"></i>
+              <div class="tx"><b>${esc(x.r.title)}</b><span>${x.o} opens · ${x.d} downloads (${(x.rate * 100).toFixed(1)}%)</span></div>
+              <button class="btn sm" type="button" data-an-edit="${esc(x.r.id)}">Edit</button>
+            </div>`).join('')}</div>` : '<p class="hint">No high-view / low-download anomalies right now.</p>'}
+        </div>
+        <div>
+          <h3 class="an-h3">Demand per paper by subject (avg. opens)</h3>
+          ${demand.length ? `<div class="an-list">${demand.slice(0, 12).map((x) => `
+            <div class="an-li">
+              <span class="an-li-n">${esc(x.s.name)} <span class="dim">(${x.papers} papers)</span></span>
+              <span class="an-li-b"><i style="width:${(x.perPaper / maxP * 100).toFixed(1)}%;background:${esc(x.s.accent || 'var(--an-blue)')}"></i></span>
+              <span class="an-li-v">${x.perPaper.toFixed(1)}</span>
+            </div>`).join('')}</div>` : '<p class="hint">No subject data yet.</p>'}
+        </div>
+      </div>
+    </div>`;
+  }
+
   /* ---------- main render ---------- */
-  function shell(inner) { host.innerHTML = inner; }
+  function shell(inner) { host.innerHTML = inner + insightsHtml(); }
 
   function render() {
     if (!configured) {
@@ -312,6 +384,7 @@
         <label class="sr" for="anRange">Time range</label>
         <select id="anRange">${RANGES.map((r) => `<option value="${r.id}"${r.id === rg.id ? ' selected' : ''}>${esc(r.label)}</option>`).join('')}</select>
         <button class="btn" id="anRefresh" type="button">Refresh</button>
+        <button class="btn" id="anExportDaily" type="button">Export CSV</button>
         <button class="btn" id="anOut" type="button">Disconnect</button>
         <span class="hint" id="anStamp" role="status"></span>
       </div>
@@ -470,6 +543,7 @@
   /* ---------- live (last 30 minutes) ---------- */
   async function liveTick() {
     const box = document.getElementById('anLiveBody'); if (!box || !S.token) return;
+    if (typeof tipEl !== 'undefined' && tipEl) tipEl.hidden = true;
     const f = (body) => api('runRealtimeReport', body);
     const { out, errs } = await settle({
       total: () => f({ metrics: mets('activeUsers') }),
@@ -499,19 +573,44 @@
     if (e.target.closest('#anConnect')) connect(false);
     else if (e.target.closest('#anRefresh')) load();
     else if (e.target.closest('#anOut')) { disconnect(''); toast('Disconnected from Google Analytics'); }
+    else if (e.target.closest('#anExportInsights')) {
+      const A = window.ADM_APP; if (!A) return;
+      const { demand } = insightsData();
+      A.downloadCsv('icse-subject-demand-' + A.today() + '.csv', ['Subject', 'Live Papers', 'Total Opens', 'Total Downloads', 'Opens per Paper'], demand.map((x) => [x.s.name, x.papers, x.opens, x.dls, x.perPaper.toFixed(2)]));
+    } else if (e.target.closest('#anExportDaily')) {
+      const A = window.ADM_APP; if (!A || !S.last || !S.last.out || !S.last.out.daily) { toast('Load Analytics data first.'); return; }
+      const pts = filled(S.last.out.daily, S.last.rg, 'activeUsers');
+      A.downloadCsv('icse-ga4-daily-' + A.today() + '.csv', ['Day', 'Visitors', 'Visits', 'Page Views'], pts.map((p) => [p.label, p.v, p.s, p.pv]));
+    } else {
+      const ed = e.target.closest('[data-an-edit]');
+      if (ed && window.ADM_APP) {
+        const r = window.ADM_APP.state.data.resources.find((x) => x.id === ed.dataset.anEdit);
+        if (r) window.ADM_APP.openEdit(r);
+      }
+    }
   });
   host.addEventListener('change', (e) => { if (e.target.id === 'anRange') { S.range = e.target.value; load(); } });
-  // Hover and focus labels for the stacked bar and the live bars
+  // Hover, tap, and focus labels for the stacked bar and the live bars
   const tipEl = document.createElement('div'); tipEl.className = 'an-tip an-tip-fixed'; tipEl.hidden = true; document.body.appendChild(tipEl);
-  const tipShow = (t) => { const text = t.dataset && t.dataset.tip; if (!text) return; tipEl.textContent = text; tipEl.hidden = false; const r = t.getBoundingClientRect(); tipEl.style.left = Math.max(6, Math.min(innerWidth - tipEl.offsetWidth - 6, r.left + r.width / 2 - tipEl.offsetWidth / 2)) + 'px'; tipEl.style.top = Math.max(6, r.top - 38) + 'px'; };
-  host.addEventListener('pointerover', (e) => { const t = e.target.closest('[data-tip]'); if (t) tipShow(t); });
-  host.addEventListener('pointerout', (e) => { if (e.target.closest('[data-tip]')) tipEl.hidden = true; });
+  let activeTipNode = null;
+  const tipShow = (t) => { const text = t.dataset && t.dataset.tip; if (!text) return; activeTipNode = t; tipEl.textContent = text; tipEl.hidden = false; const r = t.getBoundingClientRect(); tipEl.style.left = Math.max(6, Math.min(innerWidth - tipEl.offsetWidth - 6, r.left + r.width / 2 - tipEl.offsetWidth / 2)) + 'px'; tipEl.style.top = Math.max(6, r.top - 38) + 'px'; };
+  const tipHide = () => { activeTipNode = null; tipEl.hidden = true; };
+  host.addEventListener('pointerover', (e) => { if (e.pointerType !== 'mouse') return; const t = e.target.closest('[data-tip]'); if (t) tipShow(t); });
+  host.addEventListener('pointerout', (e) => { if (e.pointerType !== 'mouse') return; if (e.target.closest('[data-tip]')) tipHide(); });
+  host.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse') return;
+    const t = e.target.closest('[data-tip]');
+    if (!t) { tipHide(); return; }
+    if (activeTipNode === t && !tipEl.hidden) tipHide();
+    else tipShow(t);
+  });
+  document.addEventListener('pointerdown', (e) => { if (!host.contains(e.target) && !tipEl.hidden) tipHide(); });
   host.addEventListener('focusin', (e) => { const t = e.target.closest('[data-tip]'); if (t) tipShow(t); });
-  host.addEventListener('focusout', () => { tipEl.hidden = true; });
+  host.addEventListener('focusout', tipHide);
 
   window.addEventListener('adm:tab', (e) => {
     S.active = e.detail === 'analytics';
-    if (S.active) { if (!host.innerHTML) render(); if (S.token && Date.now() < S.expiresAt) { if (!S.last && !S.loading) load(); else { liveTick(); startLive(); } } else autoConnect(); } else stopLive();
+    if (S.active) { render(); if (S.token && Date.now() < S.expiresAt) { if (!S.last && !S.loading) load(); else { liveTick(); startLive(); } } else autoConnect(); } else stopLive();
   });
   window.addEventListener('resize', () => { clearTimeout(S.resizeT); S.resizeT = setTimeout(() => { if (S.active && S.last) drawCharts(); }, 150); });
   // Redraw when the light or dark theme changes (the chart colours come from CSS variables)
